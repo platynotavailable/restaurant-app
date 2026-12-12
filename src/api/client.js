@@ -1,3 +1,18 @@
+import {
+  staticAddCartItem,
+  staticFetchCart,
+  staticFetchMenu,
+  staticFetchOrderById,
+  staticFetchOrdersBySession,
+  staticFetchSession,
+  staticPlaceOrder,
+  staticSaveSession,
+  staticUpdateCartItemQuantity,
+  staticUpdateCartLineItemQuantity,
+} from './staticStore'
+
+const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === 'true'
+
 export class ApiError extends Error {
   constructor(message, { status = 500, code = 'API_ERROR' } = {}) {
     super(message)
@@ -39,10 +54,12 @@ async function request(path, { method = 'GET', body, sessionId } = {}) {
 }
 
 export function fetchMenu() {
+  if (IS_STATIC_MODE) return staticFetchMenu()
   return request('/api/menu')
 }
 
 export async function saveSession({ sessionId, customerName, orderType }) {
+  if (IS_STATIC_MODE) return staticSaveSession({ sessionId, customerName, orderType })
   const data = await request('/api/sessions', {
     method: 'POST',
     body: { sessionId, customerName, orderType },
@@ -51,6 +68,7 @@ export async function saveSession({ sessionId, customerName, orderType }) {
 }
 
 export async function fetchSession(sessionId) {
+  if (IS_STATIC_MODE) return staticFetchSession(sessionId)
   const data = await request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
     sessionId,
   })
@@ -58,6 +76,7 @@ export async function fetchSession(sessionId) {
 }
 
 export async function fetchCart(sessionId) {
+  if (IS_STATIC_MODE) return staticFetchCart(sessionId)
   const data = await request('/api/cart', { sessionId })
   return data.cart
 }
@@ -68,6 +87,12 @@ export async function addCartItem(
   quantity = 1,
   { selectedOptions, specialInstructions } = {},
 ) {
+  if (IS_STATIC_MODE) {
+    return staticAddCartItem(sessionId, menuItemId, quantity, {
+      selectedOptions,
+      specialInstructions,
+    })
+  }
   const body = { menuItemId, quantity }
   if (selectedOptions !== undefined) body.selectedOptions = selectedOptions
   if (specialInstructions !== undefined) body.specialInstructions = specialInstructions
@@ -80,6 +105,9 @@ export async function addCartItem(
 }
 
 export async function updateCartItemQuantity(sessionId, menuItemId, quantity, configKey) {
+  if (IS_STATIC_MODE) {
+    return staticUpdateCartItemQuantity(sessionId, menuItemId, quantity, configKey)
+  }
   const body = { quantity }
   if (configKey !== undefined) body.configKey = configKey
   const data = await request(`/api/cart/items/${encodeURIComponent(menuItemId)}`, {
@@ -91,6 +119,9 @@ export async function updateCartItemQuantity(sessionId, menuItemId, quantity, co
 }
 
 export async function updateCartLineItemQuantity(sessionId, cartItemId, quantity) {
+  if (IS_STATIC_MODE) {
+    return staticUpdateCartLineItemQuantity(sessionId, cartItemId, quantity)
+  }
   const data = await request(`/api/cart/line-items/${encodeURIComponent(cartItemId)}`, {
     method: 'PATCH',
     sessionId,
@@ -100,6 +131,7 @@ export async function updateCartLineItemQuantity(sessionId, cartItemId, quantity
 }
 
 export async function placeOrder(sessionId, { customerName, orderType }) {
+  if (IS_STATIC_MODE) return staticPlaceOrder(sessionId, { customerName, orderType })
   const data = await request('/api/orders', {
     method: 'POST',
     sessionId,
@@ -109,11 +141,13 @@ export async function placeOrder(sessionId, { customerName, orderType }) {
 }
 
 export async function fetchOrdersBySession(sessionId) {
+  if (IS_STATIC_MODE) return staticFetchOrdersBySession(sessionId)
   const data = await request('/api/orders', { sessionId })
   return data.orders
 }
 
 export async function fetchOrderById(sessionId, orderId) {
+  if (IS_STATIC_MODE) return staticFetchOrderById(sessionId, orderId)
   const data = await request(`/api/orders/${encodeURIComponent(orderId)}`, {
     sessionId,
   })

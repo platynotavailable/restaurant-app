@@ -3,6 +3,13 @@ import { after, before, describe, it } from 'node:test'
 import { createApp } from '../server/app.js'
 import { MemoryStore } from '../server/stores/memoryStore.js'
 import { SupabaseStore } from '../server/stores/supabaseStore.js'
+import {
+  staticAddCartItem,
+  staticFetchMenu,
+  staticFetchOrderById,
+  staticPlaceOrder,
+  staticSaveSession,
+} from '../src/api/staticStore.js'
 
 let server
 let baseUrl
@@ -232,5 +239,41 @@ describe('Forage & Leaf Backend API', () => {
       headers: { 'x-session-id': otherSession.data.session.id },
     })
     assert.equal(forbidden.status, 403)
+  })
+
+  it('supports static fallback mode using localStorage for GitHub Pages hosting', async () => {
+    const storageMap = new Map()
+    globalThis.localStorage = {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    }
+
+    try {
+      const menu = await staticFetchMenu()
+      assert.equal(menu.items.length, 18)
+
+      const session = await staticSaveSession({ customerName: 'Riya', orderType: 'Dine-in' })
+      const cart = await staticAddCartItem(session.id, 7, 1, {
+        selectedOptions: [
+          { groupId: 'bread-choice', optionId: 'ciabatta' },
+          { groupId: 'avocado-addons', optionId: 'goat-cheese' },
+        ],
+        specialInstructions: 'No pepper',
+      })
+      assert.equal(cart.totalAmount, 885)
+
+      const order = await staticPlaceOrder(session.id, {
+        customerName: 'Riya',
+        orderType: 'Dine-in',
+      })
+      assert.equal(order.totalAmount, 885)
+      assert.equal(order.items[0].specialInstructions, 'No pepper')
+
+      const loaded = await staticFetchOrderById(session.id, order.id)
+      assert.equal(loaded.orderNumber, order.orderNumber)
+    } finally {
+      delete globalThis.localStorage
+    }
   })
 })
