@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict'
+import { after, before, describe, it } from 'node:test'
+import { createApp } from '../server/app.js'
+import { MemoryStore } from '../server/stores/memoryStore.js'
+import { SupabaseStore } from '../server/stores/supabaseStore.js'
+
+let server
+let baseUrl
+
+async function api(path, { method = 'GET', body, headers = {} } = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const data = await res.json()
+  return { status: res.status, data }
+}
+
+describe('Forage & Leaf Backend API', () => {
+  before(async () => {
+    const store = new MemoryStore()
+    const app = createApp(store, {
+      databaseMode: 'memory-fallback',
+      supabaseConfigured: false,
+      corsOrigins: ['http://localhost:5173'],
+    })
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address()
+        baseUrl = `http://127.0.0.1:${addr.port}`
+        resolve()
+      })
+    })
+  })
+
+  after(async () => {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+
+  it('exports SupabaseStore class cleanly', () => {
+    assert.equal(typeof SupabaseStore, 'function')
+  })
+
+  it('returns health check metadata', async () => {
+    const { status, data } = await api('/api/health')
+    assert.equal(status, 200)
+    assert.equal(data.ok, true)
+    assert.equal(data.databaseMode, 'memory-fallback')
+    assert.equal(data.supabaseConfigured, false)
+  })
+
+  it('retrieves menu categories, subcategories, detail metadata, and filtered items', async () => {
+    const full = await api('/api/menu')
+    assert.equal(full.status, 200)
+    assert.equal(full.data.categories.length, 4)
+    assert.equal(full.data.items.length, 18)
+    assert.equal(full.data.subcategoriesByCategory.Mains.length, 3)
+
+    const breakfast = await api('/api/menu?category=Mains&subcategory=Breakfast%20%26%20Eggs')
+    assert.equal(breakfast.status, 200)
+    assert.equal(breakfast.data.items.length, 5)
+    assert.ok(breakfast.data.items.every((item) => item.subcategory === 'Breakfast & Eggs'))
+
+    const search = await api('/api/menu?search=truffle')
+    assert.equal(search.status, 200)
+    assert.equal(search.data.items.length, 3)
+    assert.ok(search.data.items.some((item) => item.name === 'Truffle Fries'))
+
+    const single = await api('/api/menu/4')
+    assert.equal(single.status, 200)
+    assert.equal(single.data.item.name, 'Turkish Eggs')
+    assert.equal(single.data.item.price, 580)
+    assert.equal(single.data.item.veg, false)
+    assert.equal(single.data.item.servingInfo, 'Serves 1')
+    assert.equal(single.data.item.featuredIngredients.length, 4)
+
+    const customizable = await api('/api/menu/7')
+    assert.equal(customizable.status, 200)
+    assert.equal(customizable.data.item.name, 'Avocado on Toast')
+    assert.equal(customizable.data.item.customizationGroups.length, 2)
+
+    const invalid = await api('/api/menu/abc')
+    assert.equal(invalid.status, 400)
+    assert.equal(invalid.data.error.code, 'INVALID_MENU_ITEM_ID')
+
+    const missing = await api('/api/menu/9999')
+    assert.equal(missing.status, 404)
+  })
+
+  it('validates and persists customer sessions, cart customizations, and order placement', async () => {
+    const badSession = await api('/api/sessions', {
+      method: 'POST',
+      body: { customerName: 'Alex', orderType: 'Delivery' },
+    })
+    assert.equal(badSession.status, 400)
+    assert.equal(badSession.data.error.code, 'INVALID_ORDER_TYPE')
+
+    const created = await api('/api/sessions', {
+      method: 'POST',
+      body: { customerName: '  Maya  ', orderType: 'Takeaway' },
+    })
+    assert.equal(created.status, 201)
+    const sessionId = created.data.session.id
+    assert.equal(created.data.session.customerName, 'Maya')
+    assert.equal(created.data.session.orderType, 'Takeaway')
+
+    const sessionHeaders = { 'x-session-id': sessionId }
+
+    // Empty cart cannot place an order
+    const emptyOrder = await api('/api/orders', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {},
+    })
+    assert.equal(emptyOrder.status, 400)
+    assert.equal(emptyOrder.data.error.code, 'EMPTY_CART')
+
+    // Explicit empty selection rejects when dish has required group
+    const missingRequired = await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { menuItemId: 7, quantity: 1, selectedOptions: [] },
+    })
+    assert.equal(missingRequired.status, 400)
+    assert.equal(missingRequired.data.error.code, 'MISSING_REQUIRED_OPTION')
+
+    // Quick-add Hummus (₹415) x 2 = ₹830 (auto-defaults required Choice of Accompaniment to Pita)
+    const add1 = await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { menuItemId: 1, quantity: 2 },
+    })
+    assert.equal(add1.status, 201)
+    assert.equal(add1.data.cart.itemCount, 2)
+    assert.equal(add1.data.cart.totalAmount, 830)
+    assert.equal(add1.data.cart.items[0].selectedOptions[0].label, 'Pita')
+
+    // Customized Avocado on Toast (₹730 + Goat Cheese ₹155 + Poached Egg ₹30 = ₹915)
+    const addCustom = await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {
+        menuItemId: 7,
+        quantity: 1,
+        selectedOptions: [
+          { groupId: 'bread-choice', optionId: 'ciabatta' },
+          { groupId: 'avocado-addons', optionId: 'goat-cheese' },
+          { groupId: 'avocado-addons', optionId: 'poached-egg' },
+        ],
+        specialInstructions: 'Extra toasted please',
+      },
+    })
+    assert.equal(addCustom.status, 201)
+    assert.equal(addCustom.data.cart.itemCount, 3)
+    assert.equal(addCustom.data.cart.totalAmount, 1745)
+    const customLineItem = addCustom.data.cart.items.find((item) => item.menuItemId === 7)
+    assert.ok(customLineItem)
+    assert.equal(customLineItem.unitPrice, 915)
+    assert.equal(customLineItem.specialInstructions, 'Extra toasted please')
+
+    // Invalid quantity rejected
+    const badQty = await api('/api/cart/items/1', {
+      method: 'PATCH',
+      headers: sessionHeaders,
+      body: { quantity: 150 },
+    })
+    assert.equal(badQty.status, 400)
+
+    // Update Hummus quantity to 1 => total ₹415 + ₹915 = ₹1330
+    const updated = await api('/api/cart/items/1', {
+      method: 'PATCH',
+      headers: sessionHeaders,
+      body: { quantity: 1 },
+    })
+    assert.equal(updated.status, 200)
+    assert.equal(updated.data.cart.itemCount, 2)
+    assert.equal(updated.data.cart.totalAmount, 1330)
+
+    // Update customized line item quantity to 2 => total ₹415 + ₹1830 = ₹2245
+    const updatedCustom = await api(`/api/cart/line-items/${customLineItem.id}`, {
+      method: 'PATCH',
+      headers: sessionHeaders,
+      body: { quantity: 2 },
+    })
+    assert.equal(updatedCustom.status, 200)
+    assert.equal(updatedCustom.data.cart.itemCount, 3)
+    assert.equal(updatedCustom.data.cart.totalAmount, 2245)
+
+    // Place order and verify customization snapshots
+    const placed = await api('/api/orders', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { customerName: 'Maya', orderType: 'Takeaway' },
+    })
+    assert.equal(placed.status, 201)
+    const order = placed.data.order
+    assert.match(order.orderNumber, /^FL-\d+$/)
+    assert.equal(order.status, 'received')
+    assert.equal(order.itemCount, 3)
+    assert.equal(order.totalAmount, 2245)
+    assert.equal(order.items.length, 2)
+    assert.equal(order.items[1].unitPrice, 915)
+    assert.equal(order.items[1].specialInstructions, 'Extra toasted please')
+    assert.equal(order.items[1].selectedOptions.length, 3)
+
+    // Cart should now be empty
+    const cartAfter = await api('/api/cart', { headers: sessionHeaders })
+    assert.equal(cartAfter.status, 200)
+    assert.equal(cartAfter.data.cart.itemCount, 0)
+
+    // Update order status and retrieve
+    const statusUpdate = await api(`/api/${'orders'}/${order.id}/status`, {
+      method: 'PATCH',
+      body: { status: 'preparing' },
+    })
+    assert.equal(statusUpdate.status, 200)
+    assert.equal(statusUpdate.data.order.status, 'preparing')
+
+    const fetched = await api(`/api/orders/${order.id}`, { headers: sessionHeaders })
+    assert.equal(fetched.status, 200)
+    assert.equal(fetched.data.order.status, 'preparing')
+
+    // Other session cannot read order
+    const otherSession = await api('/api/sessions', { method: 'POST', body: {} })
+    const forbidden = await api(`/api/orders/${order.id}`, {
+      headers: { 'x-session-id': otherSession.data.session.id },
+    })
+    assert.equal(forbidden.status, 403)
+  })
+})

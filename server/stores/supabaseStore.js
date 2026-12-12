@@ -1,0 +1,541 @@
+import { createClient } from '@supabase/supabase-js'
+import { HttpError, resolveCartCustomization } from '../validation.js'
+
+const MENU_ITEM_SELECT =
+  'id, category_id, subcategory_id, name, description, detailed_description, serving_info, price, image_key, is_vegetarian, is_available, display_order, featured_ingredients, customization_groups, menu_categories(name), menu_subcategories(name)'
+
+function mapCategory(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    displayOrder: row.display_order,
+    isActive: row.is_active,
+  }
+}
+
+function mapSubcategory(row, categoryName) {
+  return {
+    id: row.id,
+    categoryId: row.category_id,
+    categoryName,
+    name: row.name,
+    slug: row.slug,
+    displayOrder: row.display_order,
+    isActive: row.is_active,
+  }
+}
+
+function mapMenuItem(row) {
+  return {
+    id: row.id,
+    categoryId: row.category_id,
+    category: row.menu_categories?.name || '',
+    subcategoryId: row.subcategory_id,
+    subcategory: row.menu_subcategories?.name || '',
+    name: row.name,
+    description: row.description,
+    detailedDescription: row.detailed_description || row.description,
+    servingInfo: row.serving_info || 'Serves 1',
+    price: Number(row.price),
+    imageKey: row.image_key,
+    veg: Boolean(row.is_vegetarian),
+    available: Boolean(row.is_available),
+    displayOrder: row.display_order,
+    featuredIngredients: Array.isArray(row.featured_ingredients) ? row.featured_ingredients : [],
+    customizationGroups: Array.isArray(row.customization_groups) ? row.customization_groups : [],
+  }
+}
+
+function mapSession(row) {
+  return {
+    id: row.id,
+    customerName: row.customer_name,
+    orderType: row.order_type,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastActiveAt: row.last_active_at,
+  }
+}
+
+function mapOrder(row) {
+  return {
+    id: row.id,
+    orderNumber: row.order_number,
+    sessionId: row.session_id,
+    customerName: row.customer_name,
+    orderType: row.order_type,
+    status: row.status,
+    itemCount: row.item_count,
+    subtotal: Number(row.subtotal),
+    totalAmount: Number(row.total_amount),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    items: (row.order_items || [])
+      .slice()
+      .sort((a, b) => a.id - b.id)
+      .map((oi) => ({
+        id: oi.id,
+        menuItemId: oi.menu_item_id,
+        name: oi.item_name,
+        unitPrice: Number(oi.unit_price),
+        quantity: oi.quantity,
+        lineTotal: Number(oi.line_total),
+        veg: Boolean(oi.is_vegetarian),
+        selectedOptions: Array.isArray(oi.selected_options) ? oi.selected_options : [],
+        specialInstructions: oi.special_instructions || '',
+      })),
+  }
+}
+
+function sumOptionsDelta(selectedOptions) {
+  return Number(
+    (selectedOptions || []).reduce((acc, opt) => acc + Number(opt.priceDelta || 0), 0).toFixed(2),
+  )
+}
+
+/**
+ * Supabase (PostgreSQL) repository using the server-only service-role key.
+ */
+export class SupabaseStore {
+  constructor(supabaseUrl, serviceRoleKey) {
+    this.client = createClient(supabaseUrl, serviceRoleKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    })
+  }
+
+  _throwDbError(error, fallbackMessage) {
+    if (error?.code === 'PGRST116') {
+      throw new HttpError(404, 'NOT_FOUND', fallbackMessage)
+    }
+    throw new HttpError(500, 'DATABASE_ERROR', error?.message || fallbackMessage)
+  }
+
+  async getMenu({ category, subcategory, search } = {}) {
+    const [{ data: catRows, error: catErr }, { data: subRows, error: subErr }, { data: itemRows, error: itemErr }] =
+      await Promise.all([
+        this.client
+          .from('menu_categories')
+          .select('id, name, slug, display_order, is_active')
+          .eq('is_active', true)
+          .order('display_order', { ascending: true }),
+        this.client
+          .from('menu_subcategories')
+          .select('id, category_id, name, slug, display_order, is_active')
+          .eq('is_active', true)
+          .order('display_order', { ascending: true }),
+        this.client
+          .from('menu_items')
+          .select(MENU_ITEM_SELECT)
+          .eq('is_available', true)
+          .order('display_order', { ascending: true })
+          .order('id', { ascending: true }),
+      ])
+
+    if (catErr) this._throwDbError(catErr, 'Failed to load menu categories.')
+    if (subErr) this._throwDbError(subErr, 'Failed to load menu subcategories.')
+    if (itemErr) this._throwDbError(itemErr, 'Failed to load menu items.')
+
+    const categories = (catRows || []).map(mapCategory)
+    const categoryNameById = new Map(categories.map((c) => [c.id, c.name]))
+
+    const subcategoriesByCategory = {}
+    for (const row of subRows || []) {
+      const catName = categoryNameById.get(row.category_id)
+      if (!catName) continue
+      if (!subcategoriesByCategory[catName]) subcategoriesByCategory[catName] = []
+      subcategoriesByCategory[catName].push(mapSubcategory(row, catName))
+    }
+
+    let items = (itemRows || []).map(mapMenuItem)
+
+    if (category && category !== 'All') {
+      items = items.filter((item) => item.category.toLowerCase() === category.toLowerCase())
+    }
+    if (subcategory && !subcategory.startsWith('All ')) {
+      items = items.filter((item) => item.subcategory.toLowerCase() === subcategory.toLowerCase())
+    }
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase()
+      items = items.filter((item) =>
+        `${item.name} ${item.description} ${item.detailedDescription || ''} ${item.category} ${item.subcategory}`
+          .toLowerCase()
+          .includes(q),
+      )
+    }
+
+    return { categories, subcategoriesByCategory, items }
+  }
+
+  async getMenuItemById(menuItemId) {
+    const { data, error } = await this.client
+      .from('menu_items')
+      .select(MENU_ITEM_SELECT)
+      .eq('id', menuItemId)
+      .single()
+
+    if (error) {
+      if (error.code === 'PGRST116') {
+        throw new HttpError(404, 'MENU_ITEM_NOT_FOUND', `Menu item ${menuItemId} was not found.`)
+      }
+      this._throwDbError(error, 'Failed to fetch menu item.')
+    }
+
+    return mapMenuItem(data)
+  }
+
+  async createOrUpdateSession({ sessionId, customerName, orderType }) {
+    if (sessionId) {
+      const { data: existing } = await this.client
+        .from('customer_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle()
+
+      if (existing) {
+        return this.updateSession(sessionId, { customerName, orderType })
+      }
+    }
+
+    const { data, error } = await this.client
+      .from('customer_sessions')
+      .insert({
+        customer_name: customerName ?? null,
+        order_type: orderType || 'Dine-in',
+        last_active_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single()
+
+    if (error) this._throwDbError(error, 'Failed to create customer session.')
+    return mapSession(data)
+  }
+
+  async getSession(sessionId) {
+    const { data, error } = await this.client
+      .from('customer_sessions')
+      .select('*')
+      .eq('id', sessionId)
+      .single()
+
+    if (error) {
+      if (error.code === 'PGRST116') {
+        throw new HttpError(404, 'SESSION_NOT_FOUND', 'Customer session was not found.')
+      }
+      this._throwDbError(error, 'Failed to fetch customer session.')
+    }
+
+    return mapSession(data)
+  }
+
+  async updateSession(sessionId, { customerName, orderType }) {
+    await this.getSession(sessionId)
+    const patch = { last_active_at: new Date().toISOString() }
+    if (customerName !== undefined) patch.customer_name = customerName
+    if (orderType !== undefined) patch.order_type = orderType
+
+    const { data, error } = await this.client
+      .from('customer_sessions')
+      .update(patch)
+      .eq('id', sessionId)
+      .select('*')
+      .single()
+
+    if (error) this._throwDbError(error, 'Failed to update customer session.')
+    return mapSession(data)
+  }
+
+  async _buildCartSummary(sessionId) {
+    const { data, error } = await this.client
+      .from('cart_items')
+      .select(
+        'id, menu_item_id, config_key, selected_options, special_instructions, quantity, menu_items(id, name, description, price, image_key, is_vegetarian, is_available)',
+      )
+      .eq('session_id', sessionId)
+      .order('id', { ascending: true })
+
+    if (error) this._throwDbError(error, 'Failed to load cart.')
+
+    const items = []
+    let itemCount = 0
+    let subtotal = 0
+
+    for (const row of data || []) {
+      const dish = row.menu_items
+      if (!dish) continue
+      const selectedOptions = Array.isArray(row.selected_options) ? row.selected_options : []
+      const basePrice = Number(dish.price)
+      const optionsPriceDelta = sumOptionsDelta(selectedOptions)
+      const unitPrice = Number((basePrice + optionsPriceDelta).toFixed(2))
+      const lineTotal = Number((unitPrice * row.quantity).toFixed(2))
+      itemCount += row.quantity
+      subtotal = Number((subtotal + lineTotal).toFixed(2))
+      items.push({
+        id: row.id,
+        menuItemId: dish.id,
+        configKey: row.config_key || 'default',
+        name: dish.name,
+        description: dish.description,
+        basePrice,
+        optionsPriceDelta,
+        unitPrice,
+        quantity: row.quantity,
+        lineTotal,
+        imageKey: dish.image_key,
+        veg: Boolean(dish.is_vegetarian),
+        available: Boolean(dish.is_available),
+        selectedOptions,
+        specialInstructions: row.special_instructions || '',
+      })
+    }
+
+    return {
+      sessionId,
+      items,
+      itemCount,
+      subtotal,
+      totalAmount: subtotal,
+    }
+  }
+
+  async getCart(sessionId) {
+    await this.getSession(sessionId)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async addCartItem(sessionId, menuItemId, quantityDelta = 1, customization = {}) {
+    await this.getSession(sessionId)
+    const dish = await this.getMenuItemById(menuItemId)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    const hasExplicitOptions = customization.selectedOptions !== undefined
+    const resolved = resolveCartCustomization(
+      dish,
+      customization.selectedOptions,
+      customization.specialInstructions,
+      { applyDefaultsForRequired: !hasExplicitOptions },
+    )
+
+    const { data: existing, error: fetchErr } = await this.client
+      .from('cart_items')
+      .select('id, quantity')
+      .eq('session_id', sessionId)
+      .eq('menu_item_id', menuItemId)
+      .eq('config_key', resolved.configKey)
+      .maybeSingle()
+
+    if (fetchErr) this._throwDbError(fetchErr, 'Failed to inspect cart item.')
+
+    const nextQty = (existing?.quantity || 0) + quantityDelta
+    if (nextQty > 99) {
+      throw new HttpError(400, 'INVALID_QUANTITY', 'Maximum quantity per item is 99.')
+    }
+
+    const { error: upsertErr } = await this.client.from('cart_items').upsert(
+      {
+        session_id: sessionId,
+        menu_item_id: menuItemId,
+        config_key: resolved.configKey,
+        selected_options: resolved.selectedOptions,
+        special_instructions: resolved.specialInstructions,
+        quantity: nextQty,
+      },
+      { onConflict: 'session_id,menu_item_id,config_key' },
+    )
+
+    if (upsertErr) this._throwDbError(upsertErr, 'Failed to add item to cart.')
+    return this._buildCartSummary(sessionId)
+  }
+
+  async setCartItemQuantity(sessionId, menuItemId, quantity, configKey = 'default') {
+    await this.getSession(sessionId)
+
+    if (quantity === 0) {
+      return this.removeCartItem(sessionId, menuItemId, configKey)
+    }
+
+    const dish = await this.getMenuItemById(menuItemId)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    const resolved = resolveCartCustomization(dish, undefined, '', {
+      applyDefaultsForRequired: true,
+    })
+
+    const { error } = await this.client.from('cart_items').upsert(
+      {
+        session_id: sessionId,
+        menu_item_id: menuItemId,
+        config_key: configKey,
+        selected_options: configKey === 'default' ? resolved.selectedOptions : [],
+        special_instructions: '',
+        quantity,
+      },
+      { onConflict: 'session_id,menu_item_id,config_key' },
+    )
+
+    if (error) this._throwDbError(error, 'Failed to update cart item quantity.')
+    return this._buildCartSummary(sessionId)
+  }
+
+  async setCartLineItemQuantity(sessionId, cartItemId, quantity) {
+    await this.getSession(sessionId)
+
+    const { data: row, error: fetchErr } = await this.client
+      .from('cart_items')
+      .select('id, menu_item_id')
+      .eq('session_id', sessionId)
+      .eq('id', cartItemId)
+      .maybeSingle()
+
+    if (fetchErr) this._throwDbError(fetchErr, 'Failed to load cart item.')
+    if (!row) {
+      throw new HttpError(404, 'CART_ITEM_NOT_FOUND', `Cart item ${cartItemId} was not found.`)
+    }
+
+    if (quantity === 0) {
+      return this.removeCartLineItem(sessionId, cartItemId)
+    }
+
+    const dish = await this.getMenuItemById(row.menu_item_id)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    const { error } = await this.client
+      .from('cart_items')
+      .update({ quantity })
+      .eq('session_id', sessionId)
+      .eq('id', cartItemId)
+
+    if (error) this._throwDbError(error, 'Failed to update cart line item quantity.')
+    return this._buildCartSummary(sessionId)
+  }
+
+  async removeCartItem(sessionId, menuItemId, configKey = 'default') {
+    await this.getSession(sessionId)
+    const { error } = await this.client
+      .from('cart_items')
+      .delete()
+      .eq('session_id', sessionId)
+      .eq('menu_item_id', menuItemId)
+      .eq('config_key', configKey)
+
+    if (error) this._throwDbError(error, 'Failed to remove cart item.')
+    return this._buildCartSummary(sessionId)
+  }
+
+  async removeCartLineItem(sessionId, cartItemId) {
+    await this.getSession(sessionId)
+    const { data, error } = await this.client
+      .from('cart_items')
+      .delete()
+      .eq('session_id', sessionId)
+      .eq('id', cartItemId)
+      .select('id')
+
+    if (error) this._throwDbError(error, 'Failed to remove cart line item.')
+    if (!data || data.length === 0) {
+      throw new HttpError(404, 'CART_ITEM_NOT_FOUND', `Cart item ${cartItemId} was not found.`)
+    }
+    return this._buildCartSummary(sessionId)
+  }
+
+  async clearCart(sessionId) {
+    await this.getSession(sessionId)
+    const { error } = await this.client.from('cart_items').delete().eq('session_id', sessionId)
+    if (error) this._throwDbError(error, 'Failed to clear cart.')
+    return this._buildCartSummary(sessionId)
+  }
+
+  async placeOrder({ sessionId, customerName, orderType }) {
+    const { data, error } = await this.client.rpc('place_order_from_cart', {
+      p_session_id: sessionId,
+      p_customer_name: customerName ?? null,
+      p_order_type: orderType ?? null,
+    })
+
+    if (error) {
+      const msg = error.message || ''
+      if (msg.includes('SESSION_NOT_FOUND')) {
+        throw new HttpError(404, 'SESSION_NOT_FOUND', 'Customer session was not found.')
+      }
+      if (msg.includes('EMPTY_CART')) {
+        throw new HttpError(400, 'EMPTY_CART', 'Cannot place an order with an empty cart.')
+      }
+      if (msg.includes('ITEM_UNAVAILABLE')) {
+        throw new HttpError(409, 'ITEM_UNAVAILABLE', 'One or more cart items are currently unavailable.')
+      }
+      if (msg.includes('INVALID_ORDER_TYPE')) {
+        throw new HttpError(400, 'INVALID_ORDER_TYPE', 'Invalid order type.')
+      }
+      this._throwDbError(error, 'Failed to place order.')
+    }
+
+    return {
+      ...data,
+      subtotal: Number(data.subtotal),
+      totalAmount: Number(data.totalAmount),
+      items: (data.items || []).map((item) => ({
+        ...item,
+        unitPrice: Number(item.unitPrice),
+        lineTotal: Number(item.lineTotal),
+        selectedOptions: Array.isArray(item.selectedOptions) ? item.selectedOptions : [],
+        specialInstructions: item.specialInstructions || '',
+      })),
+    }
+  }
+
+  async getOrderById(orderId) {
+    const { data, error } = await this.client
+      .from('orders')
+      .select('*, order_items(*)')
+      .eq('id', orderId)
+      .single()
+
+    if (error) {
+      if (error.code === 'PGRST116') {
+        throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+      }
+      this._throwDbError(error, 'Failed to load order.')
+    }
+
+    return mapOrder(data)
+  }
+
+  async getOrdersBySession(sessionId) {
+    await this.getSession(sessionId)
+    const { data, error } = await this.client
+      .from('orders')
+      .select('*, order_items(*)')
+      .eq('session_id', sessionId)
+      .order('created_at', { ascending: false })
+
+    if (error) this._throwDbError(error, 'Failed to load session orders.')
+    return (data || []).map(mapOrder)
+  }
+
+  async updateOrderStatus(orderId, status) {
+    const { data, error } = await this.client
+      .from('orders')
+      .update({ status })
+      .eq('id', orderId)
+      .select('*, order_items(*)')
+      .single()
+
+    if (error) {
+      if (error.code === 'PGRST116') {
+        throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+      }
+      this._throwDbError(error, 'Failed to update order status.')
+    }
+
+    return mapOrder(data)
+  }
+}

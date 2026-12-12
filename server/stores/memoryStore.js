@@ -1,0 +1,388 @@
+import { randomUUID } from 'node:crypto'
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_MENU_ITEMS,
+  DEFAULT_SUBCATEGORIES,
+} from '../data/defaultMenu.js'
+import { HttpError, resolveCartCustomization } from '../validation.js'
+
+function sumOptionsDelta(selectedOptions) {
+  return Number(
+    (selectedOptions || []).reduce((acc, opt) => acc + Number(opt.priceDelta || 0), 0).toFixed(2),
+  )
+}
+
+/**
+ * Local in-memory store used only when Supabase credentials are not yet configured.
+ * Mirrors the relational schema and constraints of supabase/schema.sql.
+ */
+export class MemoryStore {
+  constructor() {
+    this.categories = DEFAULT_CATEGORIES.map((c) => ({ ...c }))
+    this.subcategories = DEFAULT_SUBCATEGORIES.map((s) => ({ ...s }))
+    this.menuItems = DEFAULT_MENU_ITEMS.map((m) => structuredClone(m))
+    this.sessions = new Map()
+    this.carts = new Map()
+    this.orders = new Map()
+    this.nextOrderNumber = 1001
+    this.nextCartItemId = 1
+  }
+
+  async getMenu({ category, subcategory, search } = {}) {
+    let items = this.menuItems
+      .filter((item) => item.available)
+      .slice()
+      .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id)
+
+    if (category && category !== 'All') {
+      items = items.filter((item) => item.category.toLowerCase() === category.toLowerCase())
+    }
+    if (subcategory && !subcategory.startsWith('All ')) {
+      items = items.filter((item) => item.subcategory.toLowerCase() === subcategory.toLowerCase())
+    }
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase()
+      items = items.filter((item) =>
+        `${item.name} ${item.description} ${item.detailedDescription || ''} ${item.category} ${item.subcategory}`
+          .toLowerCase()
+          .includes(q),
+      )
+    }
+
+    const activeCategories = this.categories
+      .filter((c) => c.isActive)
+      .slice()
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+
+    const subcategoriesByCategory = {}
+    for (const sub of this.subcategories
+      .filter((s) => s.isActive)
+      .slice()
+      .sort((a, b) => a.displayOrder - b.displayOrder)) {
+      if (!subcategoriesByCategory[sub.categoryName]) {
+        subcategoriesByCategory[sub.categoryName] = []
+      }
+      subcategoriesByCategory[sub.categoryName].push(sub)
+    }
+
+    return {
+      categories: activeCategories,
+      subcategoriesByCategory,
+      items: items.map((item) => structuredClone(item)),
+    }
+  }
+
+  async getMenuItemById(menuItemId) {
+    const item = this.menuItems.find((entry) => entry.id === menuItemId)
+    if (!item) {
+      throw new HttpError(404, 'MENU_ITEM_NOT_FOUND', `Menu item ${menuItemId} was not found.`)
+    }
+    return structuredClone(item)
+  }
+
+  async createOrUpdateSession({ sessionId, customerName, orderType }) {
+    const now = new Date().toISOString()
+    if (sessionId && this.sessions.has(sessionId)) {
+      const existing = this.sessions.get(sessionId)
+      const updated = {
+        ...existing,
+        customerName: customerName !== undefined ? customerName : existing.customerName,
+        orderType: orderType || existing.orderType,
+        updatedAt: now,
+        lastActiveAt: now,
+      }
+      this.sessions.set(sessionId, updated)
+      return { ...updated }
+    }
+
+    const id = randomUUID()
+    const created = {
+      id,
+      customerName: customerName ?? null,
+      orderType: orderType || 'Dine-in',
+      createdAt: now,
+      updatedAt: now,
+      lastActiveAt: now,
+    }
+    this.sessions.set(id, created)
+    this.carts.set(id, [])
+    return { ...created }
+  }
+
+  async getSession(sessionId) {
+    const session = this.sessions.get(sessionId)
+    if (!session) {
+      throw new HttpError(404, 'SESSION_NOT_FOUND', 'Customer session was not found.')
+    }
+    return { ...session }
+  }
+
+  async updateSession(sessionId, { customerName, orderType }) {
+    const existing = await this.getSession(sessionId)
+    const now = new Date().toISOString()
+    const updated = {
+      ...existing,
+      customerName: customerName !== undefined ? customerName : existing.customerName,
+      orderType: orderType !== undefined ? orderType : existing.orderType,
+      updatedAt: now,
+      lastActiveAt: now,
+    }
+    this.sessions.set(sessionId, updated)
+    return { ...updated }
+  }
+
+  _buildCartSummary(sessionId) {
+    const sessionRows = this.carts.get(sessionId) || []
+    const items = []
+    let itemCount = 0
+    let subtotal = 0
+
+    for (const row of sessionRows) {
+      const dish = this.menuItems.find((m) => m.id === row.menuItemId)
+      if (!dish) continue
+      const optionsPriceDelta = sumOptionsDelta(row.selectedOptions)
+      const unitPrice = Number((dish.price + optionsPriceDelta).toFixed(2))
+      const lineTotal = Number((unitPrice * row.quantity).toFixed(2))
+      itemCount += row.quantity
+      subtotal = Number((subtotal + lineTotal).toFixed(2))
+      items.push({
+        id: row.id,
+        menuItemId: dish.id,
+        configKey: row.configKey,
+        name: dish.name,
+        description: dish.description,
+        basePrice: dish.price,
+        optionsPriceDelta,
+        unitPrice,
+        quantity: row.quantity,
+        lineTotal,
+        imageKey: dish.imageKey,
+        veg: dish.veg,
+        available: dish.available,
+        selectedOptions: structuredClone(row.selectedOptions || []),
+        specialInstructions: row.specialInstructions || '',
+      })
+    }
+
+    return {
+      sessionId,
+      items,
+      itemCount,
+      subtotal,
+      totalAmount: subtotal,
+    }
+  }
+
+  async getCart(sessionId) {
+    await this.getSession(sessionId)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async addCartItem(sessionId, menuItemId, quantityDelta = 1, customization = {}) {
+    await this.getSession(sessionId)
+    const dish = await this.getMenuItemById(menuItemId)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    const hasExplicitOptions = customization.selectedOptions !== undefined
+    const resolved = resolveCartCustomization(
+      dish,
+      customization.selectedOptions,
+      customization.specialInstructions,
+      { applyDefaultsForRequired: !hasExplicitOptions },
+    )
+
+    const sessionRows = this.carts.get(sessionId) || []
+    const existing = sessionRows.find(
+      (row) => row.menuItemId === menuItemId && row.configKey === resolved.configKey,
+    )
+
+    const nextQty = (existing?.quantity || 0) + quantityDelta
+    if (nextQty > 99) {
+      throw new HttpError(400, 'INVALID_QUANTITY', 'Maximum quantity per item is 99.')
+    }
+
+    if (existing) {
+      existing.quantity = nextQty
+    } else {
+      sessionRows.push({
+        id: this.nextCartItemId++,
+        menuItemId,
+        configKey: resolved.configKey,
+        selectedOptions: resolved.selectedOptions,
+        specialInstructions: resolved.specialInstructions,
+        quantity: nextQty,
+      })
+    }
+
+    this.carts.set(sessionId, sessionRows)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async setCartItemQuantity(sessionId, menuItemId, quantity, configKey = 'default') {
+    await this.getSession(sessionId)
+    const sessionRows = this.carts.get(sessionId) || []
+    const idx = sessionRows.findIndex(
+      (row) => row.menuItemId === menuItemId && row.configKey === configKey,
+    )
+
+    if (quantity === 0) {
+      if (idx !== -1) sessionRows.splice(idx, 1)
+      this.carts.set(sessionId, sessionRows)
+      return this._buildCartSummary(sessionId)
+    }
+
+    const dish = await this.getMenuItemById(menuItemId)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    if (idx !== -1) {
+      sessionRows[idx].quantity = quantity
+    } else {
+      const resolved = resolveCartCustomization(dish, undefined, '', {
+        applyDefaultsForRequired: true,
+      })
+      sessionRows.push({
+        id: this.nextCartItemId++,
+        menuItemId,
+        configKey: resolved.configKey,
+        selectedOptions: resolved.selectedOptions,
+        specialInstructions: resolved.specialInstructions,
+        quantity,
+      })
+    }
+
+    this.carts.set(sessionId, sessionRows)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async setCartLineItemQuantity(sessionId, cartItemId, quantity) {
+    await this.getSession(sessionId)
+    const sessionRows = this.carts.get(sessionId) || []
+    const idx = sessionRows.findIndex((row) => row.id === cartItemId)
+    if (idx === -1) {
+      throw new HttpError(404, 'CART_ITEM_NOT_FOUND', `Cart item ${cartItemId} was not found.`)
+    }
+
+    if (quantity === 0) {
+      sessionRows.splice(idx, 1)
+      this.carts.set(sessionId, sessionRows)
+      return this._buildCartSummary(sessionId)
+    }
+
+    const dish = await this.getMenuItemById(sessionRows[idx].menuItemId)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    sessionRows[idx].quantity = quantity
+    this.carts.set(sessionId, sessionRows)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async removeCartItem(sessionId, menuItemId, configKey = 'default') {
+    await this.getSession(sessionId)
+    const sessionRows = this.carts.get(sessionId) || []
+    const nextRows = sessionRows.filter(
+      (row) => !(row.menuItemId === menuItemId && row.configKey === configKey),
+    )
+    this.carts.set(sessionId, nextRows)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async removeCartLineItem(sessionId, cartItemId) {
+    await this.getSession(sessionId)
+    const sessionRows = this.carts.get(sessionId) || []
+    const nextRows = sessionRows.filter((row) => row.id !== cartItemId)
+    if (nextRows.length === sessionRows.length) {
+      throw new HttpError(404, 'CART_ITEM_NOT_FOUND', `Cart item ${cartItemId} was not found.`)
+    }
+    this.carts.set(sessionId, nextRows)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async clearCart(sessionId) {
+    await this.getSession(sessionId)
+    this.carts.set(sessionId, [])
+    return this._buildCartSummary(sessionId)
+  }
+
+  async placeOrder({ sessionId, customerName, orderType }) {
+    const session = await this.getSession(sessionId)
+    const cartSummary = this._buildCartSummary(sessionId)
+
+    if (cartSummary.items.length === 0) {
+      throw new HttpError(400, 'EMPTY_CART', 'Cannot place an order with an empty cart.')
+    }
+
+    const unavailable = cartSummary.items.find((item) => !item.available)
+    if (unavailable) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${unavailable.name} is currently unavailable.`)
+    }
+
+    const effectiveName = customerName !== undefined ? customerName : session.customerName
+    const effectiveType = orderType || session.orderType
+    await this.updateSession(sessionId, {
+      customerName: effectiveName,
+      orderType: effectiveType,
+    })
+
+    const now = new Date().toISOString()
+    const order = {
+      id: randomUUID(),
+      orderNumber: `FL-${this.nextOrderNumber++}`,
+      sessionId,
+      customerName: effectiveName ?? null,
+      orderType: effectiveType,
+      status: 'received',
+      itemCount: cartSummary.itemCount,
+      subtotal: cartSummary.subtotal,
+      totalAmount: cartSummary.totalAmount,
+      createdAt: now,
+      updatedAt: now,
+      items: cartSummary.items.map((item, idx) => ({
+        id: idx + 1,
+        menuItemId: item.menuItemId,
+        name: item.name,
+        unitPrice: item.unitPrice,
+        quantity: item.quantity,
+        lineTotal: item.lineTotal,
+        veg: item.veg,
+        selectedOptions: structuredClone(item.selectedOptions || []),
+        specialInstructions: item.specialInstructions || '',
+      })),
+    }
+
+    this.orders.set(order.id, order)
+    this.carts.set(sessionId, [])
+    return structuredClone(order)
+  }
+
+  async getOrderById(orderId) {
+    const order = this.orders.get(orderId)
+    if (!order) {
+      throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+    }
+    return structuredClone(order)
+  }
+
+  async getOrdersBySession(sessionId) {
+    await this.getSession(sessionId)
+    return Array.from(this.orders.values())
+      .filter((order) => order.sessionId === sessionId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((order) => structuredClone(order))
+  }
+
+  async updateOrderStatus(orderId, status) {
+    const order = this.orders.get(orderId)
+    if (!order) {
+      throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+    }
+    order.status = status
+    order.updatedAt = new Date().toISOString()
+    return structuredClone(order)
+  }
+}
