@@ -285,6 +285,73 @@ export async function staticUpdateCartLineItemQuantity(sessionId, cartItemId, qu
   return buildCartSummary(db, sessionId)
 }
 
+export async function staticUpdateCartLineItem(
+  sessionId,
+  cartItemId,
+  { quantity, selectedOptions, specialInstructions } = {},
+) {
+  const db = loadDb()
+  if (!db.sessions[sessionId]) {
+    throw createApiError('Customer session was not found.', 404, 'SESSION_NOT_FOUND')
+  }
+  const rows = db.carts[sessionId] || []
+  const idx = rows.findIndex((r) => r.id === Number(cartItemId))
+  if (idx === -1) {
+    throw createApiError(`Cart item ${cartItemId} was not found.`, 404, 'CART_ITEM_NOT_FOUND')
+  }
+
+  const currentRow = rows[idx]
+  if (quantity === 0) {
+    rows.splice(idx, 1)
+    db.carts[sessionId] = rows
+    saveDb(db)
+    return buildCartSummary(db, sessionId)
+  }
+
+  const dish = DEFAULT_MENU_ITEMS.find((m) => m.id === currentRow.menuItemId)
+  if (!dish) {
+    throw createApiError(
+      `Menu item ${currentRow.menuItemId} was not found.`,
+      404,
+      'MENU_ITEM_NOT_FOUND',
+    )
+  }
+
+  const resolved = resolveCartCustomization(
+    dish,
+    selectedOptions !== undefined ? selectedOptions : currentRow.selectedOptions,
+    specialInstructions !== undefined ? specialInstructions : currentRow.specialInstructions,
+    { applyDefaultsForRequired: false },
+  )
+
+  const nextQty = quantity !== undefined ? validateQuantity(quantity) : currentRow.quantity
+  const conflictIdx = rows.findIndex(
+    (r) =>
+      r.id !== currentRow.id && r.menuItemId === dish.id && r.configKey === resolved.configKey,
+  )
+
+  if (conflictIdx !== -1) {
+    const mergedQty = rows[conflictIdx].quantity + nextQty
+    if (mergedQty > 99) {
+      throw createApiError('Maximum quantity per item is 99.', 400, 'INVALID_QUANTITY')
+    }
+    rows[conflictIdx].quantity = mergedQty
+    rows.splice(idx, 1)
+  } else {
+    rows[idx] = {
+      ...currentRow,
+      configKey: resolved.configKey,
+      selectedOptions: resolved.selectedOptions,
+      specialInstructions: resolved.specialInstructions,
+      quantity: nextQty,
+    }
+  }
+
+  db.carts[sessionId] = rows
+  saveDb(db)
+  return buildCartSummary(db, sessionId)
+}
+
 export async function staticPlaceOrder(sessionId, { customerName, orderType }) {
   const db = loadDb()
   const session = db.sessions[sessionId]

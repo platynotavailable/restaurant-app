@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS public.menu_items (
   is_vegetarian BOOLEAN NOT NULL DEFAULT TRUE,
   is_available BOOLEAN NOT NULL DEFAULT TRUE,
   display_order INTEGER NOT NULL DEFAULT 0,
+  dietary_tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  allergens JSONB NOT NULL DEFAULT '[]'::jsonb,
+  spice_level TEXT,
+  prep_time TEXT,
+  calories TEXT,
+  menu_badges JSONB NOT NULL DEFAULT '[]'::jsonb,
+  chef_note TEXT NOT NULL DEFAULT '',
   featured_ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
   customization_groups JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -60,6 +67,13 @@ CREATE TABLE IF NOT EXISTS public.menu_items (
 -- Idempotent additive migrations for existing deployments
 ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS detailed_description TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS serving_info TEXT NOT NULL DEFAULT 'Serves 1';
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS dietary_tags JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS allergens JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS spice_level TEXT;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS prep_time TEXT;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS calories TEXT;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS menu_badges JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS chef_note TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS featured_ingredients JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.menu_items ADD COLUMN IF NOT EXISTS customization_groups JSONB NOT NULL DEFAULT '[]'::jsonb;
 

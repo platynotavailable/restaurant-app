@@ -190,6 +190,24 @@ export function createApp(store, { databaseMode = 'memory-fallback', supabaseCon
     }),
   )
 
+  app.put(
+    '/api/cart/line-items/:cartItemId',
+    asyncHandler(async (req, res) => {
+      const sessionId = getSessionIdFromRequest(req)
+      const cartItemId = parseCartItemId(req.params.cartItemId)
+      const quantity =
+        req.body?.quantity !== undefined
+          ? validateQuantity(req.body.quantity, { allowZero: true })
+          : undefined
+      const cart = await store.updateCartLineItem(sessionId, cartItemId, {
+        quantity,
+        selectedOptions: req.body?.selectedOptions,
+        specialInstructions: req.body?.specialInstructions,
+      })
+      res.json({ cart })
+    }),
+  )
+
   app.delete(
     '/api/cart/line-items/:cartItemId',
     asyncHandler(async (req, res) => {

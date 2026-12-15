@@ -8,7 +8,7 @@ import {
   fetchSession,
   placeOrder,
   saveSession,
-  updateCartItemQuantity,
+  updateCartLineItem,
   updateCartLineItemQuantity,
 } from './api/client'
 import orderHeroPhoto from './assets/food/order-hero.jpg'
@@ -46,6 +46,14 @@ const ORDER_STATUS_LABELS = {
   cancelled: 'Cancelled',
 }
 
+const DIETARY_FILTERS = [
+  { id: 'all', label: 'All Diets' },
+  { id: 'veg', label: 'Veg' },
+  { id: 'vegan', label: 'Vegan' },
+  { id: 'gf', label: 'Gluten Free' },
+  { id: 'jain', label: 'Jain Option' },
+]
+
 function resolveDishImage(item) {
   if (item.imageUrl) return item.imageUrl
   if (typeof item.imageKey === 'string' && /^https?:\/\//i.test(item.imageKey)) {
@@ -74,16 +82,56 @@ function summarizeCartQuantities(cartItems) {
   return byMenuId
 }
 
+function getGroupLimits(group) {
+  const optionsCount = Array.isArray(group?.options) ? group.options.length : 0
+  const isSingle = group?.type === 'single'
+  const minSelect =
+    typeof group?.minSelect === 'number' ? group.minSelect : group?.required ? 1 : 0
+  const maxSelect =
+    typeof group?.maxSelect === 'number'
+      ? group.maxSelect
+      : isSingle
+        ? 1
+        : Math.max(optionsCount, 1)
+  return { minSelect, maxSelect }
+}
+
 function buildDefaultSelections(dish) {
   const next = {}
   for (const group of dish?.customizationGroups || []) {
-    if (group.type === 'single' && group.required && group.options?.length > 0) {
-      next[group.id] = [group.options[0].id]
+    const { minSelect } = getGroupLimits(group)
+    if ((group.required || minSelect > 0) && group.options?.length > 0) {
+      const count = Math.min(Math.max(minSelect, 1), group.options.length)
+      next[group.id] = group.options.slice(0, count).map((o) => o.id)
     } else {
       next[group.id] = []
     }
   }
   return next
+}
+
+function buildSelectionsFromCartItem(dish, selectedOptions) {
+  const next = {}
+  for (const group of dish?.customizationGroups || []) {
+    next[group.id] = []
+  }
+  for (const opt of selectedOptions || []) {
+    if (!next[opt.groupId]) next[opt.groupId] = []
+    if (!next[opt.groupId].includes(opt.optionId)) {
+      next[opt.groupId].push(opt.optionId)
+    }
+  }
+  return next
+}
+
+function matchesDietaryFilter(dish, filterId) {
+  if (filterId === 'all') return true
+  const tags = (dish.dietaryTags || []).map((t) => t.toLowerCase())
+  if (filterId === 'veg') return Boolean(dish.veg)
+  if (filterId === 'vegan') return tags.some((t) => t.includes('vegan'))
+  if (filterId === 'gf') return tags.some((t) => t.includes('gluten'))
+  if (filterId === 'jain') return tags.some((t) => t.includes('jain'))
+  return true
 }
 
 function App() {
@@ -100,17 +148,24 @@ function App() {
 
   const [category, setCategory] = useState('All')
   const [subCategory, setSubCategory] = useState('All Mains')
+  const [dietaryFilter, setDietaryFilter] = useState('all')
   const [searchOpen, setSearchOpen] = useState(false)
   const [search, setSearch] = useState('')
 
   const [cartItems, setCartItems] = useState([])
   const [serverCartTotals, setServerCartTotals] = useState({ itemCount: 0, totalAmount: 0 })
   const [selectedDish, setSelectedDish] = useState(null)
+  const [editingCartItemId, setEditingCartItemId] = useState(null)
+  const [returnScreenAfterDetail, setReturnScreenAfterDetail] = useState('menu')
 
   const [detailSelections, setDetailSelections] = useState({})
   const [detailInstructions, setDetailInstructions] = useState('')
   const [detailQuantity, setDetailQuantity] = useState(1)
   const [addingDetail, setAddingDetail] = useState(false)
+  const [expandedSections, setExpandedSections] = useState({
+    ingredients: true,
+    nutrition: false,
+  })
 
   const [submittingSession, setSubmittingSession] = useState(false)
   const [placingOrder, setPlacingOrder] = useState(false)
@@ -121,6 +176,10 @@ function App() {
     const t = setTimeout(() => setScreen('order'), 2400)
     return () => clearTimeout(t)
   }, [])
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [screen, selectedDish?.id])
 
   const applyCartSummary = useCallback((cartSummary) => {
     setCartItems(cartSummary?.items || [])
@@ -254,27 +313,59 @@ function App() {
           activeSubcategories.length === 0 ||
           subCategory === `All ${category}` ||
           d.subcategory === subCategory
+        const matchDiet = matchesDietaryFilter(d, dietaryFilter)
+        const ingredientText = (d.featuredIngredients || []).map((i) => i.name).join(' ')
+        const tagsText = (d.dietaryTags || []).join(' ')
         const matchSearch =
           !search.trim() ||
-          `${d.name} ${d.description} ${d.detailedDescription || ''} ${d.category} ${d.subcategory}`
+          `${d.name} ${d.description} ${d.detailedDescription || ''} ${d.category} ${d.subcategory} ${ingredientText} ${tagsText}`
             .toLowerCase()
             .includes(search.toLowerCase())
-        return matchCat && matchSub && matchSearch
+        return matchCat && matchSub && matchDiet && matchSearch
       }),
-    [dishes, category, activeSubcategories.length, subCategory, search],
+    [dishes, category, activeSubcategories.length, subCategory, dietaryFilter, search],
   )
 
   const isFiltered =
     Boolean(search.trim()) ||
     category !== 'All' ||
+    dietaryFilter !== 'all' ||
     (activeSubcategories.length > 0 && subCategory !== `All ${category}`)
 
-  function openDishDetail(dish) {
+  function openDishDetail(dish, cartItemToEdit = null) {
     setActionError('')
     setSelectedDish(dish)
-    setDetailSelections(buildDefaultSelections(dish))
-    setDetailInstructions('')
-    setDetailQuantity(1)
+    const initialExpanded = { ingredients: true, nutrition: false }
+    for (const grp of dish.customizationGroups || []) {
+      initialExpanded[grp.id] = true
+    }
+    setExpandedSections(initialExpanded)
+
+    if (cartItemToEdit) {
+      setEditingCartItemId(cartItemToEdit.id)
+      setReturnScreenAfterDetail('cart')
+      setDetailSelections(buildSelectionsFromCartItem(dish, cartItemToEdit.selectedOptions))
+      setDetailInstructions(cartItemToEdit.specialInstructions || '')
+      setDetailQuantity(cartItemToEdit.quantity || 1)
+    } else {
+      setEditingCartItemId(null)
+      setReturnScreenAfterDetail('menu')
+      setDetailSelections(buildDefaultSelections(dish))
+      setDetailInstructions('')
+      setDetailQuantity(1)
+    }
+  }
+
+  function closeDishDetail() {
+    setSelectedDish(null)
+    setEditingCartItemId(null)
+    if (returnScreenAfterDetail === 'cart') {
+      setScreen('cart')
+    }
+  }
+
+  function toggleSection(sectionKey) {
+    setExpandedSections((prev) => ({ ...prev, [sectionKey]: !prev[sectionKey] }))
   }
 
   function changeCategory(c) {
@@ -334,9 +425,7 @@ function App() {
     const nextQty = targetRow.quantity - 1
     try {
       const sid = await ensureSession()
-      const cartSummary = targetRow.id
-        ? await updateCartLineItemQuantity(sid, targetRow.id, nextQty)
-        : await updateCartItemQuantity(sid, id, nextQty, targetRow.configKey)
+      const cartSummary = await updateCartLineItemQuantity(sid, targetRow.id, nextQty)
       applyCartSummary(cartSummary)
     } catch (err) {
       setActionError(err.message || 'Could not update cart.')
@@ -354,15 +443,24 @@ function App() {
     }
   }
 
-  async function handleAddDetailToOrder() {
+  async function handleSubmitDetailToCart() {
     if (!selectedDish || addingDetail) return
     setActionError('')
 
     const selectedOptions = []
     for (const group of selectedDish.customizationGroups || []) {
       const chosenIds = detailSelections[group.id] || []
-      if (group.required && chosenIds.length === 0) {
-        setActionError(`Please select an option for ${group.title}.`)
+      const { minSelect, maxSelect } = getGroupLimits(group)
+      if (chosenIds.length < minSelect) {
+        setActionError(
+          `Please select at least ${minSelect} option${minSelect === 1 ? '' : 's'} for ${group.title}.`,
+        )
+        return
+      }
+      if (chosenIds.length > maxSelect) {
+        setActionError(
+          `You can select at most ${maxSelect} option${maxSelect === 1 ? '' : 's'} for ${group.title}.`,
+        )
         return
       }
       for (const optId of chosenIds) {
@@ -373,28 +471,44 @@ function App() {
     setAddingDetail(true)
     try {
       const sid = await ensureSession()
-      const cartSummary = await addCartItem(sid, selectedDish.id, detailQuantity, {
-        selectedOptions,
-        specialInstructions: detailInstructions,
-      })
+      let cartSummary
+      if (editingCartItemId !== null) {
+        cartSummary = await updateCartLineItem(sid, editingCartItemId, {
+          quantity: detailQuantity,
+          selectedOptions,
+          specialInstructions: detailInstructions,
+        })
+      } else {
+        cartSummary = await addCartItem(sid, selectedDish.id, detailQuantity, {
+          selectedOptions,
+          specialInstructions: detailInstructions,
+        })
+      }
       applyCartSummary(cartSummary)
-      setSelectedDish(null)
+      closeDishDetail()
     } catch (err) {
-      setActionError(err.message || 'Could not add item to order.')
+      setActionError(err.message || 'Could not save item to order.')
     } finally {
       setAddingDetail(false)
     }
   }
 
   function toggleDetailOption(group, optionId) {
+    setActionError('')
     setDetailSelections((prev) => {
       const current = prev[group.id] || []
       if (group.type === 'single') {
         return { ...prev, [group.id]: [optionId] }
       }
       const exists = current.includes(optionId)
-      const next = exists ? current.filter((id) => id !== optionId) : [...current, optionId]
-      return { ...prev, [group.id]: next }
+      if (exists) {
+        return { ...prev, [group.id]: current.filter((id) => id !== optionId) }
+      }
+      const { maxSelect } = getGroupLimits(group)
+      if (current.length >= maxSelect) {
+        return prev
+      }
+      return { ...prev, [group.id]: [...current, optionId] }
     })
   }
 
@@ -488,6 +602,338 @@ function App() {
       </div>
     )
 
+  if (selectedDish) {
+    const groups = selectedDish.customizationGroups || []
+    const requiredGroups = groups.filter((g) => g.required || getGroupLimits(g).minSelect > 0)
+    const optionalGroups = groups.filter((g) => !g.required && getGroupLimits(g).minSelect === 0)
+
+    let modifierDelta = 0
+    for (const group of groups) {
+      const chosenIds = detailSelections[group.id] || []
+      for (const opt of group.options || []) {
+        if (chosenIds.includes(opt.id)) {
+          modifierDelta += Number(opt.priceDelta || 0)
+        }
+      }
+    }
+    const detailUnitTotal = Number((selectedDish.price + modifierDelta).toFixed(2))
+    const detailOrderTotal = Number((detailUnitTotal * detailQuantity).toFixed(2))
+    const featuredIngredients = selectedDish.featuredIngredients || []
+    const dietaryTags = selectedDish.dietaryTags || []
+    const allergens = selectedDish.allergens || []
+    const menuBadges = selectedDish.menuBadges || []
+    const isVeganDish = dietaryTags.some((t) => t.toLowerCase() === 'vegan')
+
+    return (
+      <>
+        <header className="topbar">
+          <button
+            className="topbar-title-btn"
+            onClick={closeDishDetail}
+            aria-label="Back to menu"
+          >
+            <h1>{editingCartItemId ? 'Edit Item' : 'Menu'}</h1>
+          </button>
+          <button
+            className="search-icon"
+            aria-label="Search menu"
+            onClick={() => {
+              setSelectedDish(null)
+              setEditingCartItemId(null)
+              setScreen('menu')
+              setSearchOpen(true)
+            }}
+          >
+            <span className="material-symbols-outlined">search</span>
+          </button>
+        </header>
+
+        <main className="detail-page">
+          <div className="detail-hero">
+            <img className="detail-image" src={selectedDish.image} alt={selectedDish.name} />
+            <button
+              className="detail-back-fab"
+              onClick={closeDishDetail}
+              aria-label="Go back"
+            >
+              <span className="material-symbols-outlined">chevron_left</span>
+            </button>
+          </div>
+
+          <section className="detail-panel">
+            <div className="detail-top-meta">
+              <div className="diet-label">
+                <span className={`diet-dot ${selectedDish.veg ? 'veg' : 'nonveg'}`} />
+                {isVeganDish ? 'VEGAN' : selectedDish.veg ? 'VEGETARIAN' : 'NON-VEGETARIAN'}
+              </div>
+              {menuBadges.length > 0 && (
+                <div className="detail-badges">
+                  {menuBadges.map((b) => (
+                    <span
+                      key={b}
+                      className={`menu-badge ${b.toLowerCase() === 'favourite' ? 'fav' : 'new'}`}
+                    >
+                      {b === 'Favourite' ? '★ Nutcracker Favourite' : b}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <h1>{selectedDish.name}</h1>
+
+            <div className="detail-taxonomy">
+              <span>
+                {selectedDish.category}
+                {selectedDish.subcategory ? ` · ${selectedDish.subcategory}` : ''}
+              </span>
+              {selectedDish.spiceLevel && (
+                <span className="spice-pill">Spice: {selectedDish.spiceLevel}</span>
+              )}
+            </div>
+
+            <div className="detail-price-row">
+              <strong className="detail-price">{formatInr(selectedDish.price)}</strong>
+              <span className="detail-serving">· {selectedDish.servingInfo || 'Serves 1'}</span>
+              <span className="detail-gst">· Excl. 5% GST</span>
+            </div>
+
+            <p className="detail-description">
+              {selectedDish.detailedDescription || selectedDish.description}
+            </p>
+
+            {selectedDish.chefNote && (
+              <div className="detail-chef-note">
+                <span className="material-symbols-outlined">restaurant</span>
+                <span>{selectedDish.chefNote}</span>
+              </div>
+            )}
+          </section>
+
+          {featuredIngredients.length > 0 && (
+            <section className="detail-section">
+              <button
+                type="button"
+                className="detail-section-toggle"
+                onClick={() => toggleSection('ingredients')}
+                aria-expanded={expandedSections.ingredients}
+              >
+                <h2>Main Ingredients ({featuredIngredients.length})</h2>
+                <span className="material-symbols-outlined">
+                  {expandedSections.ingredients ? 'expand_less' : 'expand_more'}
+                </span>
+              </button>
+              {expandedSections.ingredients && (
+                <div className="ingredients-strip">
+                  {featuredIngredients.map((ing) => (
+                    <div className="ingredient-card" key={`${selectedDish.id}-${ing.name}`}>
+                      <img
+                        src={resolveIngredientImage(ing.imageKey)}
+                        alt={ing.name}
+                        loading="lazy"
+                      />
+                      <span>{ing.name}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          <section className="detail-section">
+            <button
+              type="button"
+              className="detail-section-toggle"
+              onClick={() => toggleSection('nutrition')}
+              aria-expanded={expandedSections.nutrition}
+            >
+              <h2>Dietary, Allergens &amp; Nutrition</h2>
+              <span className="material-symbols-outlined">
+                {expandedSections.nutrition ? 'expand_less' : 'expand_more'}
+              </span>
+            </button>
+            {expandedSections.nutrition && (
+              <div className="nutrition-card">
+                {dietaryTags.length > 0 && (
+                  <div className="meta-row">
+                    <small>Dietary</small>
+                    <div className="meta-chips">
+                      {dietaryTags.map((tag) => (
+                        <span key={tag} className="meta-chip">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="meta-row">
+                  <small>Allergens</small>
+                  <div className="meta-chips">
+                    {allergens.length > 0 ? (
+                      allergens.map((a) => (
+                        <span key={a} className="meta-chip allergen">
+                          {a}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="meta-muted">None listed from published ingredients</span>
+                    )}
+                  </div>
+                </div>
+                <div className="meta-row">
+                  <small>Calories &amp; Prep Time</small>
+                  <span className="meta-muted">
+                    {selectedDish.calories || selectedDish.prepTime
+                      ? `${selectedDish.calories || 'Calories unavailable'} · ${selectedDish.prepTime || 'Prep time unavailable'}`
+                      : 'Not published on The Nutcracker menu'}
+                  </span>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {[...requiredGroups, ...optionalGroups].map((group) => {
+            const chosenIds = detailSelections[group.id] || []
+            const { minSelect, maxSelect } = getGroupLimits(group)
+            const isRequired = group.required || minSelect > 0
+            const isExpanded = expandedSections[group.id] !== false
+            const atMax = group.type === 'multiple' && chosenIds.length >= maxSelect
+
+            return (
+              <section className="detail-section" key={group.id}>
+                <button
+                  type="button"
+                  className="detail-section-toggle"
+                  onClick={() => toggleSection(group.id)}
+                  aria-expanded={isExpanded}
+                >
+                  <div className="detail-group-title">
+                    <h2>{group.title}</h2>
+                    {group.description && <small>{group.description}</small>}
+                  </div>
+                  <div className="detail-group-right">
+                    {isRequired ? (
+                      <span className="badge-required">REQUIRED</span>
+                    ) : (
+                      <span className="badge-optional">
+                        {group.type === 'multiple'
+                          ? `${chosenIds.length}/${maxSelect} selected`
+                          : 'Optional'}
+                      </span>
+                    )}
+                    <span className="material-symbols-outlined">
+                      {isExpanded ? 'expand_less' : 'expand_more'}
+                    </span>
+                  </div>
+                </button>
+
+                {isExpanded && (
+                  <div className="option-list">
+                    {(group.options || []).map((opt) => {
+                      const selected = chosenIds.includes(opt.id)
+                      const disabledOption = !selected && atMax
+                      return (
+                        <button
+                          type="button"
+                          key={opt.id}
+                          disabled={disabledOption}
+                          className={`option-card ${selected ? 'selected' : ''} ${disabledOption ? 'disabled' : ''}`}
+                          onClick={() => toggleDetailOption(group, opt.id)}
+                        >
+                          <span className="option-left">
+                            {group.type === 'single' ? (
+                              <span className={`option-radio ${selected ? 'checked' : ''}`} />
+                            ) : (
+                              <span className={`option-check ${selected ? 'checked' : ''}`}>
+                                {selected && (
+                                  <span className="material-symbols-outlined">check</span>
+                                )}
+                              </span>
+                            )}
+                            <span className="option-text-col">
+                              <span className="option-label">{opt.label}</span>
+                              {opt.dietaryNote && (
+                                <small className="option-subnote">{opt.dietaryNote}</small>
+                              )}
+                            </span>
+                          </span>
+                          <span className={`option-delta ${Number(opt.priceDelta) === 0 ? 'free' : ''}`}>
+                            {Number(opt.priceDelta) > 0 ? `+${formatInr(opt.priceDelta)}` : 'Free'}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+            )
+          })}
+
+          <section className="detail-section">
+            <div className="detail-section-head">
+              <h2>Special Instructions</h2>
+              <small className="badge-optional">{detailInstructions.length}/300</small>
+            </div>
+            <textarea
+              className="instructions-box"
+              value={detailInstructions}
+              onChange={(e) => setDetailInstructions(e.target.value)}
+              placeholder="Any allergies or specific notes?"
+              maxLength={300}
+              rows={3}
+            />
+          </section>
+
+          {modifierDelta > 0 && (
+            <div className="price-breakdown">
+              <span>
+                Base {formatInr(selectedDish.price)} + Customizations {formatInr(modifierDelta)}
+              </span>
+              <strong>{formatInr(detailUnitTotal)} each</strong>
+            </div>
+          )}
+
+          {actionError && <p className="api-error">{actionError}</p>}
+        </main>
+
+        <div className="detail-bottom-bar">
+          <div className="detail-qty-stepper">
+            <button
+              type="button"
+              onClick={() => setDetailQuantity((q) => Math.max(1, q - 1))}
+              aria-label="Decrease quantity"
+            >
+              −
+            </button>
+            <span>{detailQuantity}</span>
+            <button
+              type="button"
+              onClick={() => setDetailQuantity((q) => Math.min(99, q + 1))}
+              aria-label="Increase quantity"
+            >
+              +
+            </button>
+          </div>
+          <button
+            type="button"
+            className="detail-add-btn"
+            onClick={handleSubmitDetailToCart}
+            disabled={addingDetail}
+          >
+            <span>
+              {addingDetail
+                ? 'Saving...'
+                : editingCartItemId !== null
+                  ? 'Update Item'
+                  : 'Add to Order'}
+            </span>
+            <strong>{formatInr(detailOrderTotal)}</strong>
+          </button>
+        </div>
+      </>
+    )
+  }
+
   if (screen === 'cart')
     return (
       <>
@@ -511,6 +957,7 @@ function App() {
               {cartItems.map((item) => {
                 const dishImage = resolveDishImage(item)
                 const optionsSummary = (item.selectedOptions || []).map((o) => o.label).join(' · ')
+                const matchingDish = dishes.find((d) => d.id === item.menuItemId)
                 return (
                   <div className="cart-row" key={item.id || `${item.menuItemId}-${item.configKey}`}>
                     <img src={dishImage} alt={item.name} />
@@ -521,11 +968,22 @@ function App() {
                       {item.specialInstructions && (
                         <small className="cart-item-meta">Note: {item.specialInstructions}</small>
                       )}
-                      <Stepper
-                        quantity={item.quantity}
-                        minus={() => updateLineItem(item.id, item.quantity - 1)}
-                        plus={() => updateLineItem(item.id, item.quantity + 1)}
-                      />
+                      <div className="cart-row-controls">
+                        <Stepper
+                          quantity={item.quantity}
+                          minus={() => updateLineItem(item.id, item.quantity - 1)}
+                          plus={() => updateLineItem(item.id, item.quantity + 1)}
+                        />
+                        {matchingDish && (
+                          <button
+                            type="button"
+                            className="cart-edit-btn"
+                            onClick={() => openDishDetail(matchingDish, item)}
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <strong>{formatInr(item.lineTotal)}</strong>
                   </div>
@@ -599,210 +1057,6 @@ function App() {
     )
   }
 
-  if (selectedDish) {
-    const groups = selectedDish.customizationGroups || []
-    const requiredGroups = groups.filter((g) => g.required)
-    const optionalGroups = groups.filter((g) => !g.required)
-
-    let modifierDelta = 0
-    for (const group of groups) {
-      const chosenIds = detailSelections[group.id] || []
-      for (const opt of group.options || []) {
-        if (chosenIds.includes(opt.id)) {
-          modifierDelta += Number(opt.priceDelta || 0)
-        }
-      }
-    }
-    const detailUnitTotal = Number((selectedDish.price + modifierDelta).toFixed(2))
-    const detailOrderTotal = Number((detailUnitTotal * detailQuantity).toFixed(2))
-    const featuredIngredients = selectedDish.featuredIngredients || []
-
-    return (
-      <>
-        <header className="topbar">
-          <button
-            className="topbar-title-btn"
-            onClick={() => setSelectedDish(null)}
-            aria-label="Back to menu"
-          >
-            <h1>Menu</h1>
-          </button>
-          <button
-            className="search-icon"
-            aria-label="Search menu"
-            onClick={() => {
-              setSelectedDish(null)
-              setSearchOpen(true)
-            }}
-          >
-            <span className="material-symbols-outlined">search</span>
-          </button>
-        </header>
-
-        <main className="detail-page">
-          <div className="detail-hero">
-            <img className="detail-image" src={selectedDish.image} alt={selectedDish.name} />
-            <button
-              className="detail-back-fab"
-              onClick={() => setSelectedDish(null)}
-              aria-label="Go back"
-            >
-              <span className="material-symbols-outlined">chevron_left</span>
-            </button>
-          </div>
-
-          <section className="detail-panel">
-            <div className="diet-label">
-              <span className={`diet-dot ${selectedDish.veg ? 'veg' : 'nonveg'}`} />
-              {selectedDish.veg ? 'VEGETARIAN' : 'NON-VEGETARIAN'}
-            </div>
-            <h1>{selectedDish.name}</h1>
-            <div className="detail-price-row">
-              <strong className="detail-price">{formatInr(selectedDish.price)}</strong>
-              <span className="detail-serving">· {selectedDish.servingInfo || 'Serves 1'}</span>
-            </div>
-            <p className="detail-description">
-              {selectedDish.detailedDescription || selectedDish.description}
-            </p>
-          </section>
-
-          {featuredIngredients.length > 0 && (
-            <section className="detail-section">
-              <div className="detail-section-head">
-                <h2>Featured Ingredients</h2>
-              </div>
-              <div className="ingredients-strip">
-                {featuredIngredients.map((ing) => (
-                  <div className="ingredient-card" key={`${selectedDish.id}-${ing.name}`}>
-                    <img
-                      src={resolveIngredientImage(ing.imageKey)}
-                      alt={ing.name}
-                      loading="lazy"
-                    />
-                    <span>{ing.name}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {requiredGroups.map((group) => {
-            const chosenIds = detailSelections[group.id] || []
-            return (
-              <section className="detail-section" key={group.id}>
-                <div className="detail-section-head">
-                  <h2>{group.title}</h2>
-                  <span className="badge-required">REQUIRED</span>
-                </div>
-                <div className="option-list">
-                  {(group.options || []).map((opt) => {
-                    const selected = chosenIds.includes(opt.id)
-                    return (
-                      <button
-                        type="button"
-                        key={opt.id}
-                        className={`option-card ${selected ? 'selected' : ''}`}
-                        onClick={() => toggleDetailOption(group, opt.id)}
-                      >
-                        <span className="option-left">
-                          <span className={`option-radio ${selected ? 'checked' : ''}`} />
-                          <span className="option-label">{opt.label}</span>
-                        </span>
-                        {Number(opt.priceDelta) > 0 && (
-                          <span className="option-delta">+{formatInr(opt.priceDelta)}</span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
-            )
-          })}
-
-          {optionalGroups.map((group) => {
-            const chosenIds = detailSelections[group.id] || []
-            return (
-              <section className="detail-section" key={group.id}>
-                <div className="detail-section-head">
-                  <h2>{group.title}</h2>
-                  <span className="badge-optional">Optional</span>
-                </div>
-                <div className="option-list">
-                  {(group.options || []).map((opt) => {
-                    const selected = chosenIds.includes(opt.id)
-                    return (
-                      <button
-                        type="button"
-                        key={opt.id}
-                        className={`option-card ${selected ? 'selected' : ''}`}
-                        onClick={() => toggleDetailOption(group, opt.id)}
-                      >
-                        <span className="option-left">
-                          <span className={`option-check ${selected ? 'checked' : ''}`}>
-                            {selected && <span className="material-symbols-outlined">check</span>}
-                          </span>
-                          <span className="option-label">{opt.label}</span>
-                        </span>
-                        {Number(opt.priceDelta) > 0 && (
-                          <span className="option-delta">+{formatInr(opt.priceDelta)}</span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
-            )
-          })}
-
-          <section className="detail-section">
-            <div className="detail-section-head">
-              <h2>Special Instructions</h2>
-            </div>
-            <textarea
-              className="instructions-box"
-              value={detailInstructions}
-              onChange={(e) => setDetailInstructions(e.target.value)}
-              placeholder="Any allergies or specific notes?"
-              maxLength={300}
-              rows={3}
-            />
-          </section>
-
-          {actionError && <p className="api-error">{actionError}</p>}
-        </main>
-
-        <div className="detail-bottom-bar">
-          <div className="detail-qty-stepper">
-            <button
-              type="button"
-              onClick={() => setDetailQuantity((q) => Math.max(1, q - 1))}
-              aria-label="Decrease quantity"
-            >
-              −
-            </button>
-            <span>{detailQuantity}</span>
-            <button
-              type="button"
-              onClick={() => setDetailQuantity((q) => Math.min(99, q + 1))}
-              aria-label="Increase quantity"
-            >
-              +
-            </button>
-          </div>
-          <button
-            type="button"
-            className="detail-add-btn"
-            onClick={handleAddDetailToOrder}
-            disabled={addingDetail}
-          >
-            <span>{addingDetail ? 'Adding...' : 'Add to Order'}</span>
-            <strong>{formatInr(detailOrderTotal)}</strong>
-          </button>
-        </div>
-      </>
-    )
-  }
-
   return (
     <>
       {searchOpen ? (
@@ -813,7 +1067,7 @@ function App() {
               autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search dishes..."
+              placeholder="Search dishes, ingredients, or dietary tags..."
               aria-label="Search dishes"
             />
             {search && (
@@ -875,6 +1129,18 @@ function App() {
             ))}
           </div>
         )}
+        <div className="diet-filter-strip">
+          {DIETARY_FILTERS.map((df) => (
+            <button
+              key={df.id}
+              type="button"
+              className={`diet-filter-pill ${dietaryFilter === df.id ? 'active' : ''}`}
+              onClick={() => setDietaryFilter(df.id)}
+            >
+              {df.label}
+            </button>
+          ))}
+        </div>
         {isFiltered && !menuLoading && !menuError && (
           <div className="filter-status-row">
             <span>
@@ -896,43 +1162,92 @@ function App() {
           </div>
         ) : (
           <div className="dish-list">
-            {filtered.map((d) => (
-              <article className="dish-card" key={d.id}>
-                <button className="dish-photo" onClick={() => openDishDetail(d)}>
-                  <img src={d.image} alt={d.name} />
-                </button>
-                <div className="dish-content">
+            {filtered.map((d) => {
+              const hasCustomizations = (d.customizationGroups || []).length > 0
+              const badges = d.menuBadges || []
+              const tags = (d.dietaryTags || []).filter(
+                (t) => t !== 'Vegetarian' && t !== 'Contains Egg',
+              )
+              return (
+                <article className="dish-card" key={d.id}>
+                  <button className="dish-photo" onClick={() => openDishDetail(d)}>
+                    <img src={d.image} alt={d.name} />
+                    {badges.length > 0 && (
+                      <span
+                        className={`card-badge ${badges[0].toLowerCase() === 'favourite' ? 'fav' : 'new'}`}
+                      >
+                        {badges[0] === 'Favourite' ? '★ Favourite' : badges[0]}
+                      </span>
+                    )}
+                    {hasCustomizations && (
+                      <span className="card-custom-tag">Customizable</span>
+                    )}
+                  </button>
+                  <div className="dish-content">
+                    <button
+                      type="button"
+                      className="dish-info-btn"
+                      onClick={() => openDishDetail(d)}
+                    >
+                      <div className="dish-title-price">
+                        <div className="dish-title">
+                          <span className={`diet-dot ${d.veg ? 'veg' : 'nonveg'}`} />
+                          <h3>{d.name}</h3>
+                        </div>
+                        <strong>{formatInr(d.price)}</strong>
+                      </div>
+                      <p>{d.description}</p>
+                      {tags.length > 0 && (
+                        <div className="card-tags">
+                          {tags.slice(0, 2).map((tag) => (
+                            <span key={tag}>{tag}</span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                    <div className="dish-actions">
+                      <button
+                        type="button"
+                        className="card-detail-link"
+                        onClick={() => openDishDetail(d)}
+                      >
+                        {hasCustomizations ? 'Customize' : 'Details'}
+                      </button>
+                      {cart[d.id] ? (
+                        <Stepper
+                          quantity={cart[d.id]}
+                          minus={() => remove(d.id)}
+                          plus={() => add(d.id)}
+                        />
+                      ) : (
+                        <button className="add-btn" onClick={() => add(d.id)}>
+                          ADD
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+            {filtered.length === 0 && (
+              <div className="no-results">
+                <p>No dishes match your current filters.</p>
+                {isFiltered && (
                   <button
                     type="button"
-                    className="dish-info-btn"
-                    onClick={() => openDishDetail(d)}
+                    className="subchip"
+                    onClick={() => {
+                      setCategory('All')
+                      setSubCategory('All Mains')
+                      setDietaryFilter('all')
+                      setSearch('')
+                    }}
                   >
-                    <div className="dish-title-price">
-                      <div className="dish-title">
-                        <span className={`diet-dot ${d.veg ? 'veg' : 'nonveg'}`} />
-                        <h3>{d.name}</h3>
-                      </div>
-                      <strong>{formatInr(d.price)}</strong>
-                    </div>
-                    <p>{d.description}</p>
+                    Clear filters
                   </button>
-                  <div className="dish-actions">
-                    {cart[d.id] ? (
-                      <Stepper
-                        quantity={cart[d.id]}
-                        minus={() => remove(d.id)}
-                        plus={() => add(d.id)}
-                      />
-                    ) : (
-                      <button className="add-btn" onClick={() => add(d.id)}>
-                        ADD
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </article>
-            ))}
-            {filtered.length === 0 && <div className="no-results">No dishes found.</div>}
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>

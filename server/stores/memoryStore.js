@@ -282,6 +282,62 @@ export class MemoryStore {
     return this._buildCartSummary(sessionId)
   }
 
+  async updateCartLineItem(sessionId, cartItemId, { quantity, selectedOptions, specialInstructions } = {}) {
+    await this.getSession(sessionId)
+    const sessionRows = this.carts.get(sessionId) || []
+    const idx = sessionRows.findIndex((row) => row.id === cartItemId)
+    if (idx === -1) {
+      throw new HttpError(404, 'CART_ITEM_NOT_FOUND', `Cart item ${cartItemId} was not found.`)
+    }
+
+    const currentRow = sessionRows[idx]
+    if (quantity === 0) {
+      sessionRows.splice(idx, 1)
+      this.carts.set(sessionId, sessionRows)
+      return this._buildCartSummary(sessionId)
+    }
+
+    const dish = await this.getMenuItemById(currentRow.menuItemId)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    const resolved = resolveCartCustomization(
+      dish,
+      selectedOptions !== undefined ? selectedOptions : currentRow.selectedOptions,
+      specialInstructions !== undefined ? specialInstructions : currentRow.specialInstructions,
+      { applyDefaultsForRequired: false },
+    )
+
+    const nextQty = quantity !== undefined ? quantity : currentRow.quantity
+    const conflictIdx = sessionRows.findIndex(
+      (row) =>
+        row.id !== cartItemId &&
+        row.menuItemId === dish.id &&
+        row.configKey === resolved.configKey,
+    )
+
+    if (conflictIdx !== -1) {
+      const mergedQty = sessionRows[conflictIdx].quantity + nextQty
+      if (mergedQty > 99) {
+        throw new HttpError(400, 'INVALID_QUANTITY', 'Maximum quantity per item is 99.')
+      }
+      sessionRows[conflictIdx].quantity = mergedQty
+      sessionRows.splice(idx, 1)
+    } else {
+      sessionRows[idx] = {
+        ...currentRow,
+        configKey: resolved.configKey,
+        selectedOptions: resolved.selectedOptions,
+        specialInstructions: resolved.specialInstructions,
+        quantity: nextQty,
+      }
+    }
+
+    this.carts.set(sessionId, sessionRows)
+    return this._buildCartSummary(sessionId)
+  }
+
   async removeCartItem(sessionId, menuItemId, configKey = 'default') {
     await this.getSession(sessionId)
     const sessionRows = this.carts.get(sessionId) || []

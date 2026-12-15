@@ -8,6 +8,7 @@ import {
   staticPlaceOrder,
   staticSaveSession,
   staticUpdateCartItemQuantity,
+  staticUpdateCartLineItem,
   staticUpdateCartLineItemQuantity,
 } from './staticStore'
 
@@ -126,6 +127,26 @@ export async function updateCartLineItemQuantity(sessionId, cartItemId, quantity
     method: 'PATCH',
     sessionId,
     body: { quantity },
+  })
+  return data.cart
+}
+
+export async function updateCartLineItem(
+  sessionId,
+  cartItemId,
+  { quantity, selectedOptions, specialInstructions } = {},
+) {
+  if (IS_STATIC_MODE) {
+    return staticUpdateCartLineItem(sessionId, cartItemId, {
+      quantity,
+      selectedOptions,
+      specialInstructions,
+    })
+  }
+  const data = await request(`/api/cart/line-items/${encodeURIComponent(cartItemId)}`, {
+    method: 'PUT',
+    sessionId,
+    body: { quantity, selectedOptions, specialInstructions },
   })
   return data.cart
 }

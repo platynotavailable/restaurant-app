@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { HttpError, resolveCartCustomization } from '../validation.js'
 
 const MENU_ITEM_SELECT =
-  'id, category_id, subcategory_id, name, description, detailed_description, serving_info, price, image_key, is_vegetarian, is_available, display_order, featured_ingredients, customization_groups, menu_categories(name), menu_subcategories(name)'
+  'id, category_id, subcategory_id, name, description, detailed_description, serving_info, price, image_key, is_vegetarian, is_available, display_order, dietary_tags, allergens, spice_level, prep_time, calories, menu_badges, chef_note, featured_ingredients, customization_groups, menu_categories(name), menu_subcategories(name)'
 
 function mapCategory(row) {
   return {
@@ -42,6 +42,13 @@ function mapMenuItem(row) {
     veg: Boolean(row.is_vegetarian),
     available: Boolean(row.is_available),
     displayOrder: row.display_order,
+    dietaryTags: Array.isArray(row.dietary_tags) ? row.dietary_tags : [],
+    allergens: Array.isArray(row.allergens) ? row.allergens : [],
+    spiceLevel: row.spice_level || null,
+    prepTime: row.prep_time || null,
+    calories: row.calories || null,
+    menuBadges: Array.isArray(row.menu_badges) ? row.menu_badges : [],
+    chefNote: row.chef_note || '',
     featuredIngredients: Array.isArray(row.featured_ingredients) ? row.featured_ingredients : [],
     customizationGroups: Array.isArray(row.customization_groups) ? row.customization_groups : [],
   }
@@ -415,6 +422,85 @@ export class SupabaseStore {
       .eq('id', cartItemId)
 
     if (error) this._throwDbError(error, 'Failed to update cart line item quantity.')
+    return this._buildCartSummary(sessionId)
+  }
+
+  async updateCartLineItem(sessionId, cartItemId, { quantity, selectedOptions, specialInstructions } = {}) {
+    await this.getSession(sessionId)
+
+    const { data: currentRow, error: fetchErr } = await this.client
+      .from('cart_items')
+      .select('id, menu_item_id, quantity, selected_options, special_instructions')
+      .eq('session_id', sessionId)
+      .eq('id', cartItemId)
+      .maybeSingle()
+
+    if (fetchErr) this._throwDbError(fetchErr, 'Failed to load cart item.')
+    if (!currentRow) {
+      throw new HttpError(404, 'CART_ITEM_NOT_FOUND', `Cart item ${cartItemId} was not found.`)
+    }
+
+    if (quantity === 0) {
+      return this.removeCartLineItem(sessionId, cartItemId)
+    }
+
+    const dish = await this.getMenuItemById(currentRow.menu_item_id)
+    if (!dish.available) {
+      throw new HttpError(409, 'ITEM_UNAVAILABLE', `${dish.name} is currently unavailable.`)
+    }
+
+    const resolved = resolveCartCustomization(
+      dish,
+      selectedOptions !== undefined ? selectedOptions : currentRow.selected_options,
+      specialInstructions !== undefined ? specialInstructions : currentRow.special_instructions,
+      { applyDefaultsForRequired: false },
+    )
+
+    const nextQty = quantity !== undefined ? quantity : currentRow.quantity
+
+    const { data: conflict, error: conflictErr } = await this.client
+      .from('cart_items')
+      .select('id, quantity')
+      .eq('session_id', sessionId)
+      .eq('menu_item_id', dish.id)
+      .eq('config_key', resolved.configKey)
+      .neq('id', cartItemId)
+      .maybeSingle()
+
+    if (conflictErr) this._throwDbError(conflictErr, 'Failed to inspect conflicting cart item.')
+
+    if (conflict) {
+      const mergedQty = conflict.quantity + nextQty
+      if (mergedQty > 99) {
+        throw new HttpError(400, 'INVALID_QUANTITY', 'Maximum quantity per item is 99.')
+      }
+      const { error: updateErr } = await this.client
+        .from('cart_items')
+        .update({ quantity: mergedQty })
+        .eq('session_id', sessionId)
+        .eq('id', conflict.id)
+      if (updateErr) this._throwDbError(updateErr, 'Failed to merge customized cart item.')
+
+      const { error: delErr } = await this.client
+        .from('cart_items')
+        .delete()
+        .eq('session_id', sessionId)
+        .eq('id', cartItemId)
+      if (delErr) this._throwDbError(delErr, 'Failed to clean up replaced cart item.')
+    } else {
+      const { error: updateErr } = await this.client
+        .from('cart_items')
+        .update({
+          config_key: resolved.configKey,
+          selected_options: resolved.selectedOptions,
+          special_instructions: resolved.specialInstructions,
+          quantity: nextQty,
+        })
+        .eq('session_id', sessionId)
+        .eq('id', cartItemId)
+      if (updateErr) this._throwDbError(updateErr, 'Failed to update customized cart item.')
+    }
+
     return this._buildCartSummary(sessionId)
   }
 

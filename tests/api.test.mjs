@@ -9,6 +9,7 @@ import {
   staticFetchOrderById,
   staticPlaceOrder,
   staticSaveSession,
+  staticUpdateCartLineItem,
 } from '../src/api/staticStore.js'
 
 let server
@@ -90,7 +91,9 @@ describe('Forage & Leaf Backend API', () => {
     const customizable = await api('/api/menu/7')
     assert.equal(customizable.status, 200)
     assert.equal(customizable.data.item.name, 'Avocado on Toast')
-    assert.equal(customizable.data.item.customizationGroups.length, 2)
+    assert.equal(customizable.data.item.customizationGroups.length, 4)
+    assert.ok(customizable.data.item.dietaryTags.includes('Vegan'))
+    assert.ok(Array.isArray(customizable.data.item.allergens))
 
     const invalid = await api('/api/menu/abc')
     assert.equal(invalid.status, 400)
@@ -137,7 +140,27 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(missingRequired.status, 400)
     assert.equal(missingRequired.data.error.code, 'MISSING_REQUIRED_OPTION')
 
-    // Quick-add Hummus (₹415) x 2 = ₹830 (auto-defaults required Choice of Accompaniment to Pita)
+    // Rejects exceeding maxSelect limit on multi-select group (Breakfast Sides maxSelect = 3)
+    const tooManySides = await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {
+        menuItemId: 7,
+        quantity: 1,
+        selectedOptions: [
+          { groupId: 'bread-choice', optionId: 'ciabatta' },
+          { groupId: 'dietary-prep', optionId: 'regular-vegan' },
+          { groupId: 'breakfast-sides', optionId: 'extra-toast' },
+          { groupId: 'breakfast-sides', optionId: 'sourdough-bread' },
+          { groupId: 'breakfast-sides', optionId: 'hash-browns' },
+          { groupId: 'breakfast-sides', optionId: 'baked-beans' },
+        ],
+      },
+    })
+    assert.equal(tooManySides.status, 400)
+    assert.equal(tooManySides.data.error.code, 'MAX_SELECTION_EXCEEDED')
+
+    // Quick-add Hummus (₹415) x 2 = ₹830 (auto-defaults required Accompaniment & Dietary groups)
     const add1 = await api('/api/cart/items', {
       method: 'POST',
       headers: sessionHeaders,
@@ -157,6 +180,7 @@ describe('Forage & Leaf Backend API', () => {
         quantity: 1,
         selectedOptions: [
           { groupId: 'bread-choice', optionId: 'ciabatta' },
+          { groupId: 'dietary-prep', optionId: 'regular-vegan' },
           { groupId: 'avocado-addons', optionId: 'goat-cheese' },
           { groupId: 'avocado-addons', optionId: 'poached-egg' },
         ],
@@ -189,15 +213,25 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(updated.data.cart.itemCount, 2)
     assert.equal(updated.data.cart.totalAmount, 1330)
 
-    // Update customized line item quantity to 2 => total ₹415 + ₹1830 = ₹2245
-    const updatedCustom = await api(`/api/cart/line-items/${customLineItem.id}`, {
-      method: 'PATCH',
+    // Edit customized line item options & quantity via PUT (add Hash Browns +₹70 => ₹985 x 2 = ₹1970)
+    const editedCustom = await api(`/api/cart/line-items/${customLineItem.id}`, {
+      method: 'PUT',
       headers: sessionHeaders,
-      body: { quantity: 2 },
+      body: {
+        quantity: 2,
+        selectedOptions: [
+          { groupId: 'bread-choice', optionId: 'ciabatta' },
+          { groupId: 'dietary-prep', optionId: 'jain' },
+          { groupId: 'avocado-addons', optionId: 'goat-cheese' },
+          { groupId: 'avocado-addons', optionId: 'poached-egg' },
+          { groupId: 'breakfast-sides', optionId: 'hash-browns' },
+        ],
+        specialInstructions: 'Well done toast',
+      },
     })
-    assert.equal(updatedCustom.status, 200)
-    assert.equal(updatedCustom.data.cart.itemCount, 3)
-    assert.equal(updatedCustom.data.cart.totalAmount, 2245)
+    assert.equal(editedCustom.status, 200)
+    assert.equal(editedCustom.data.cart.itemCount, 3)
+    assert.equal(editedCustom.data.cart.totalAmount, 415 + 1970)
 
     // Place order and verify customization snapshots
     const placed = await api('/api/orders', {
@@ -210,11 +244,11 @@ describe('Forage & Leaf Backend API', () => {
     assert.match(order.orderNumber, /^FL-\d+$/)
     assert.equal(order.status, 'received')
     assert.equal(order.itemCount, 3)
-    assert.equal(order.totalAmount, 2245)
+    assert.equal(order.totalAmount, 2385)
     assert.equal(order.items.length, 2)
-    assert.equal(order.items[1].unitPrice, 915)
-    assert.equal(order.items[1].specialInstructions, 'Extra toasted please')
-    assert.equal(order.items[1].selectedOptions.length, 3)
+    assert.equal(order.items[1].unitPrice, 985)
+    assert.equal(order.items[1].specialInstructions, 'Well done toast')
+    assert.equal(order.items[1].selectedOptions.length, 5)
 
     // Cart should now be empty
     const cartAfter = await api('/api/cart', { headers: sessionHeaders })
@@ -257,18 +291,31 @@ describe('Forage & Leaf Backend API', () => {
       const cart = await staticAddCartItem(session.id, 7, 1, {
         selectedOptions: [
           { groupId: 'bread-choice', optionId: 'ciabatta' },
+          { groupId: 'dietary-prep', optionId: 'regular-vegan' },
           { groupId: 'avocado-addons', optionId: 'goat-cheese' },
         ],
         specialInstructions: 'No pepper',
       })
       assert.equal(cart.totalAmount, 885)
 
+      const edited = await staticUpdateCartLineItem(session.id, cart.items[0].id, {
+        quantity: 2,
+        selectedOptions: [
+          { groupId: 'bread-choice', optionId: 'sourdough-toast' },
+          { groupId: 'dietary-prep', optionId: 'jain' },
+          { groupId: 'avocado-addons', optionId: 'goat-cheese' },
+          { groupId: 'breakfast-sides', optionId: 'hash-browns' },
+        ],
+        specialInstructions: 'Cut in half',
+      })
+      assert.equal(edited.totalAmount, (730 + 155 + 70) * 2)
+
       const order = await staticPlaceOrder(session.id, {
         customerName: 'Riya',
         orderType: 'Dine-in',
       })
-      assert.equal(order.totalAmount, 885)
-      assert.equal(order.items[0].specialInstructions, 'No pepper')
+      assert.equal(order.totalAmount, 1910)
+      assert.equal(order.items[0].specialInstructions, 'Cut in half')
 
       const loaded = await staticFetchOrderById(session.id, order.id)
       assert.equal(loaded.orderNumber, order.orderNumber)

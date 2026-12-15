@@ -103,10 +103,26 @@ export function normalizeSpecialInstructions(value) {
   return trimmed
 }
 
+export function getGroupLimits(group) {
+  const optionsCount = Array.isArray(group?.options) ? group.options.length : 0
+  const isSingle = group?.type === 'single'
+  const minSelect =
+    typeof group?.minSelect === 'number' ? group.minSelect : group?.required ? 1 : 0
+  const maxSelect =
+    typeof group?.maxSelect === 'number'
+      ? group.maxSelect
+      : isSingle
+        ? 1
+        : Math.max(optionsCount, 1)
+  return { minSelect, maxSelect }
+}
+
 /**
- * Validates and canonicalizes selected customization options against the dish definition.
- * When `applyDefaultsForRequired` is true (e.g. quick ADD from the menu card), required
- * single-choice groups without an explicit selection fall back to their first option.
+ * Validates and canonicalizes selected customization options against the dish definition,
+ * enforcing required groups and min/max selection limits while computing modifier prices
+ * exclusively from server-defined menu option metadata.
+ * When `applyDefaultsForRequired` is true (quick ADD from menu cards), groups with
+ * `minSelect > 0` without explicit selection default to their first `minSelect` options.
  */
 export function resolveCartCustomization(
   dish,
@@ -117,7 +133,11 @@ export function resolveCartCustomization(
   const groups = Array.isArray(dish?.customizationGroups) ? dish.customizationGroups : []
   const specialInstructions = normalizeSpecialInstructions(rawSpecialInstructions)
 
-  if (rawSelectedOptions !== undefined && rawSelectedOptions !== null && !Array.isArray(rawSelectedOptions)) {
+  if (
+    rawSelectedOptions !== undefined &&
+    rawSelectedOptions !== null &&
+    !Array.isArray(rawSelectedOptions)
+  ) {
     throw new HttpError(400, 'INVALID_OPTIONS', 'selectedOptions must be an array.')
   }
 
@@ -133,16 +153,32 @@ export function resolveCartCustomization(
     const optionId = typeof entry.optionId === 'string' ? entry.optionId.trim() : ''
     const group = groupById.get(groupId)
     if (!group) {
-      throw new HttpError(400, 'INVALID_OPTIONS', `Unknown customization group: ${groupId || '(empty)'}.`)
+      throw new HttpError(
+        400,
+        'INVALID_OPTIONS',
+        `Unknown customization group: ${groupId || '(empty)'}.`,
+      )
     }
     const option = (group.options || []).find((o) => o.id === optionId)
     if (!option) {
-      throw new HttpError(400, 'INVALID_OPTIONS', `Unknown option ${optionId || '(empty)'} for ${group.title}.`)
+      throw new HttpError(
+        400,
+        'INVALID_OPTIONS',
+        `Unknown option ${optionId || '(empty)'} for ${group.title}.`,
+      )
     }
     if (!selectedByGroup.has(groupId)) selectedByGroup.set(groupId, new Map())
     const picked = selectedByGroup.get(groupId)
+    const { maxSelect } = getGroupLimits(group)
     if (group.type === 'single' && picked.size > 0 && !picked.has(optionId)) {
       throw new HttpError(400, 'INVALID_OPTIONS', `Only one choice is allowed for ${group.title}.`)
+    }
+    if (!picked.has(optionId) && picked.size >= maxSelect) {
+      throw new HttpError(
+        400,
+        'MAX_SELECTION_EXCEEDED',
+        `You can select at most ${maxSelect} option${maxSelect === 1 ? '' : 's'} for ${group.title}.`,
+      )
     }
     picked.set(optionId, option)
   }
@@ -152,22 +188,49 @@ export function resolveCartCustomization(
 
   for (const group of groups) {
     const picked = selectedByGroup.get(group.id)
-    if ((!picked || picked.size === 0) && group.required) {
+    const pickedCount = picked ? picked.size : 0
+    const { minSelect, maxSelect } = getGroupLimits(group)
+
+    if (pickedCount === 0 && (group.required || minSelect > 0)) {
       if (applyDefaultsForRequired && Array.isArray(group.options) && group.options.length > 0) {
-        const defaultOpt = group.options[0]
-        const delta = Number(defaultOpt.priceDelta || 0)
-        optionsPriceDelta = Number((optionsPriceDelta + delta).toFixed(2))
-        canonicalOptions.push({
-          groupId: group.id,
-          groupTitle: group.title,
-          optionId: defaultOpt.id,
-          label: defaultOpt.label,
-          priceDelta: delta,
-        })
+        const takeCount = Math.min(Math.max(minSelect, 1), group.options.length)
+        for (let i = 0; i < takeCount; i++) {
+          const defaultOpt = group.options[i]
+          const delta = Number(defaultOpt.priceDelta || 0)
+          optionsPriceDelta = Number((optionsPriceDelta + delta).toFixed(2))
+          canonicalOptions.push({
+            groupId: group.id,
+            groupTitle: group.title,
+            optionId: defaultOpt.id,
+            label: defaultOpt.label,
+            priceDelta: delta,
+          })
+        }
         continue
       }
-      throw new HttpError(400, 'MISSING_REQUIRED_OPTION', `Please select an option for ${group.title}.`)
+      throw new HttpError(
+        400,
+        'MISSING_REQUIRED_OPTION',
+        `Please select at least ${Math.max(minSelect, 1)} option for ${group.title}.`,
+      )
     }
+
+    if (pickedCount > 0 && pickedCount < minSelect) {
+      throw new HttpError(
+        400,
+        'MIN_SELECTION_NOT_MET',
+        `Please select at least ${minSelect} options for ${group.title}.`,
+      )
+    }
+
+    if (pickedCount > maxSelect) {
+      throw new HttpError(
+        400,
+        'MAX_SELECTION_EXCEEDED',
+        `You can select at most ${maxSelect} options for ${group.title}.`,
+      )
+    }
+
     if (!picked) continue
     for (const option of group.options || []) {
       if (!picked.has(option.id)) continue
@@ -186,7 +249,8 @@ export function resolveCartCustomization(
   const isPlainDefault =
     canonicalOptions.every((opt) => {
       const grp = groupById.get(opt.groupId)
-      return grp?.required && grp.options?.[0]?.id === opt.optionId
+      const { minSelect } = getGroupLimits(grp)
+      return (grp?.required || minSelect > 0) && grp.options?.[0]?.id === opt.optionId
     }) && !specialInstructions
 
   const configKey = isPlainDefault

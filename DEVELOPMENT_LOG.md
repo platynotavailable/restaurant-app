@@ -135,9 +135,32 @@ restaurant-app/
 - **What Was Done:**
   - Audited full repository structure, Git commits (`db626a1`, `1850c36`), branches (`main`, `remotes/origin/main`), frontend, backend, database schema, tests, and asset licensing records.
   - Created `DEVELOPMENT_LOG.md` in repository root and established the mandatory chronological logging workflow for all future tasks.
-- **Files Affected:** `DEVELOPMENT_LOG.md` (new file).
+- **Files Affected:** `DEVELOPMENT_LOG.md` (new file, committed in `9489b88`).
 - **Why Necessary:** Establish an accurate, verifiable, ongoing engineering log for the project.
-- **Status:** Completed (local only; not pushed to GitHub).
+- **Status:** Completed and pushed (`9489b88`).
+
+---
+
+### Stage 4 — Deepened Food Experience, Min/Max Customization Engine & Cart Line-Item Editing
+- **Date:** `2026-12-16`
+- **What Was Done:**
+  - **Enriched Verified Menu Metadata (`server/data/defaultMenu.js`, `supabase/schema.sql`, `supabase/seed.sql`):**
+    - Added verified dietary tags (`Vegetarian`, `Vegan`, `Gluten Free`, `Jain Available`, `Contains Nuts`), ingredient-derived `allergens`, `spiceLevel` (where explicitly noted in The Nutcracker PDF, otherwise `null`), `menuBadges` (`Favourite` only on the 4 PDF-starred items; `New` only on the 2 PDF-badged drinks), and `chefNote` without fabricating unavailable `calories` or `prepTime` values (both kept `null` and displayed honestly as `"Not published on The Nutcracker menu"`).
+    - Expanded customization groups with verified Nutcracker options: `Breakfast Sides` (`minSelect: 0, maxSelect: 3`) on Breakfast & Eggs dishes, `Dietary Preference` (`Regular` / `Jain` / `Vegan`) where supported by the PDF, `Choice of Pasta` (`Regular Spaghetti` / `Gluten Free Pasta +₹135`), single-select `Choice of Milk` (`+₹150` Oat/Almond Milk), and `Sandwich Add Ons`.
+  - **Min/Max Selection Validation & Cart Item Editing (`server/validation.js`, `server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `server/app.js`, `src/api/client.js`, `src/api/staticStore.js`):**
+    - Added `getGroupLimits()` and enforced `minSelect` / `maxSelect` (`MISSING_REQUIRED_OPTION`, `MIN_SELECTION_NOT_MET`, `MAX_SELECTION_EXCEEDED`) server-side and in `staticStore.js`.
+    - Added `PUT /api/cart/line-items/:cartItemId` (`updateCartLineItem` / `staticUpdateCartLineItem`) to edit an existing customized cart item's options, special instructions, and quantity with automatic conflict-merging and server-side price recalculation.
+  - **Menu & Expandable Food Detail UI (`src/App.jsx`, `src/App.css`):**
+    - Added non-intrusive dietary quick-filter pills (`All Diets`, `Veg`, `Vegan`, `Gluten Free`, `Jain Option`), search across ingredients & dietary tags, verified card badges (`★ Favourite`, `New`, `Customizable`), and scroll reset on screen transitions (`window.scrollTo(0, 0)`).
+    - Upgraded Individual Food Detail with category/subcategory breadcrumbs, spice/dietary pills, chef notes, expandable `Main Ingredients` and `Dietary, Allergens & Nutrition` sections, expandable data-driven customization groups showing live `X/Y selected` counters and disabling excess options at `maxSelect`, special instructions character counter (`0/300`), modifier price breakdown, and `Edit` → `Update Item` flow from `Your Cart`.
+- **Files Affected:** `server/data/defaultMenu.js`, `server/validation.js`, `server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `server/app.js`, `supabase/schema.sql`, `supabase/seed.sql`, `src/api/client.js`, `src/api/staticStore.js`, `src/App.jsx`, `src/App.css`, `tests/api.test.mjs`, `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Transform the food detail and menu experience into a rich, accurate, fully customizable ordering flow with end-to-end cart editing and strict backend enforcement.
+- **Tests & Verification:**
+  - `node --test tests/api.test.mjs`: **5/5 passing** (covering `MAX_SELECTION_EXCEEDED`, `MISSING_REQUIRED_OPTION`, `PUT /api/cart/line-items/:cartItemId` editing, and `staticUpdateCartLineItem`).
+  - `oxlint`: **0 warnings, 0 errors** across 14 files.
+  - `vite build`: Both standard (`/`) and static Pages (`/restaurant-app/`) builds succeeded.
+  - Live browser check (`http://localhost:3198`): Verified dietary filtering, expandable nutrition/allergen drawer, 3/3 `Breakfast Sides` limit disabling remaining options, `Add to Order`, and `Cart → Edit → Update Item` with 0 console/network errors.
+- **Status:** Completed locally (not pushed to GitHub; awaiting review/approval).
 
 ---
 
@@ -197,7 +220,7 @@ restaurant-app/
 - **Tables:**
   1. `menu_categories` (`id`, `name`, `slug`, `display_order`, `is_active`, `created_at`)
   2. `menu_subcategories` (`id`, `category_id`, `name`, `slug`, `display_order`, `is_active`, `created_at`)
-  3. `menu_items` (`id`, `category_id`, `subcategory_id`, `name`, `description`, `detailed_description`, `serving_info`, `price`, `image_key`, `is_vegetarian`, `is_available`, `display_order`, `featured_ingredients` JSONB, `customization_groups` JSONB)
+  3. `menu_items` (`id`, `category_id`, `subcategory_id`, `name`, `description`, `detailed_description`, `serving_info`, `price`, `image_key`, `is_vegetarian`, `is_available`, `display_order`, `dietary_tags` JSONB, `allergens` JSONB, `spice_level`, `prep_time`, `calories`, `menu_badges` JSONB, `chef_note`, `featured_ingredients` JSONB, `customization_groups` JSONB)
   4. `customer_sessions` (`id` UUID, `customer_name`, `order_type`, `created_at`, `updated_at`, `last_active_at`)
   5. `cart_items` (`id`, `session_id`, `menu_item_id`, `config_key`, `selected_options` JSONB, `special_instructions`, `quantity`, `UNIQUE (session_id, menu_item_id, config_key)`)
   6. `orders` (`id` UUID, `order_number` via `order_number_seq` `FL-1001+`, `session_id`, `customer_name`, `order_type`, `status`, `item_count`, `subtotal`, `total_amount`)
@@ -216,6 +239,7 @@ restaurant-app/
 | `POST` | `/api/cart/items` | Add item with optional `selectedOptions` and `specialInstructions` |
 | `PATCH` / `DELETE` | `/api/cart/items/:menuItemId` | Update quantity or remove item by `menuItemId` + `configKey` |
 | `PATCH` / `DELETE` | `/api/cart/line-items/:cartItemId` | Update quantity or remove specific customized cart row by `id` |
+| `PUT` | `/api/cart/line-items/:cartItemId` | Edit customized cart item options, notes, and quantity (merges duplicates cleanly) |
 | `POST` / `GET` | `/api/orders` | Place order from cart or list session orders |
 | `GET` | `/api/orders/:orderId` | Fetch order (enforces matching `x-session-id` when provided) |
 | `PATCH` | `/api/orders/:orderId/status` | Update order fulfillment status |
@@ -235,24 +259,25 @@ restaurant-app/
 
 ### Notable Fixes Resolved During Development
 - **GitHub Pages Blank Page Resolution (`1850c36` + Settings):** Fixed unbuilt root `index.html` (`/src/main.jsx`) and subpath asset resolution (`/restaurant-app/`) by introducing `VITE_BASE_PATH`, `%BASE_URL%favicon.svg`, `VITE_STATIC_MODE` client store, and switching GitHub Pages source to GitHub Actions.
-- **Line-Item Collision Prevention:** Replaced `UNIQUE (session_id, menu_item_id)` with `(session_id, menu_item_id, config_key)` and added `/api/cart/line-items/:cartItemId` so multiple customizations of the same dish coexist in the cart without breaking legacy `/api/cart/items/:menuItemId` callers.
+- **Line-Item Collision Prevention:** Replaced `UNIQUE (session_id, menu_item_id)` with `(session_id, menu_item_id, config_key)` and added `/api/cart/line-items/:cartItemId` (`PATCH`, `PUT`, `DELETE`) so multiple customizations of the same dish coexist in the cart and can be edited without breaking legacy `/api/cart/items/:menuItemId` callers.
+- **Screen-Transition Scroll Reset (`src/App.jsx`):** Added `window.scrollTo(0, 0)` on `screen` / `selectedDish?.id` changes so navigating from the Order card to Menu never leaves dietary filter pills occluded beneath the sticky topbar.
 
-### Verification Results Recorded (`2026-12-13`)
+### Verification Results Recorded (`2026-12-13` & `2026-12-16`)
 - **Automated Tests (`tests/api.test.mjs`):** **5/5 passing** (`0` failed, `0` skipped):
   1. `exports SupabaseStore class cleanly`
   2. `returns health check metadata`
   3. `retrieves menu categories, subcategories, detail metadata, and filtered items`
-  4. `validates and persists customer sessions, cart customizations, and order placement`
-  5. `supports static fallback mode using localStorage for GitHub Pages hosting`
+  4. `validates and persists customer sessions, cart customizations, and order placement` (includes `MISSING_REQUIRED_OPTION`, `MAX_SELECTION_EXCEEDED`, `PUT /api/cart/line-items/:cartItemId`, and order snapshots)
+  5. `supports static fallback mode using localStorage for GitHub Pages hosting` (includes `staticUpdateCartLineItem`)
 - **Linter (`oxlint`):** **0 warnings, 0 errors** across 14 files.
 - **Production Builds (`vite build`):** Both static Pages (`/restaurant-app/`, 76 modules) and standard (`/`, 76 modules) built cleanly.
-- **Live Browser Checks:** Verified locally (`http://localhost:3199`) through Welcome → Order → Menu Search (`"Truffle"`) → *Avocado on Toast* customization → Cart (`₹1770`) with 0 console errors and all images returning `200 OK`; verified live GitHub Pages URL (`https://platynotavailable.github.io/restaurant-app/`) rendering cleanly with 0 console or network errors.
+- **Live Browser Checks:** Verified locally (`http://localhost:3199` on `2026-12-13`, `http://localhost:3198` on `2026-12-16`) across Welcome → Order → Dietary Filters (`Vegan` / `All Diets`) → Menu Search (`"Truffle"`) → *Avocado on Toast* expandable sections & 3/3 `Breakfast Sides` limit → Cart → Edit → `Update Item` (`₹2000`) with 0 console or network errors; verified GitHub Pages deployment (`https://platynotavailable.github.io/restaurant-app/`).
 
 ---
 
 ## 11. Current Project Status
 
-- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` branch at `1850c36`; local working tree clean aside from adding `DEVELOPMENT_LOG.md`).
+- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` branch remote at `9489b88`; Stage 4 enhancements completed locally and awaiting push approval).
 - **Static Live Preview:** Active at `https://platynotavailable.github.io/restaurant-app/` via GitHub Actions (`Deploy to GitHub Pages`).
 - **Backend / Database Readiness:** Code and SQL migrations/seeds are complete and tested against `MemoryStore` and `staticStore`; `.env` is intentionally unconfigured locally (`memory-fallback` mode).
 
