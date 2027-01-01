@@ -10,6 +10,161 @@ export class HttpError extends Error {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export const ALLOWED_ORDER_TYPES = ['Dine-in', 'Takeaway']
 export const ALLOWED_ORDER_STATUSES = ['received', 'preparing', 'ready', 'completed', 'cancelled']
+export const ALLOWED_ITEM_STATUSES = ['queued', 'preparing', 'ready', 'cancelled']
+export const TAX_RATE = 0.05
+
+export function computeEstimatedPrepMinutes(items = [], kitchenDelay = false) {
+  const activeCount = (items || [])
+    .filter((i) => i.itemStatus !== 'cancelled')
+    .reduce((sum, i) => sum + Number(i.quantity || 1), 0)
+  const base = Math.min(24, Math.max(12, 10 + activeCount * 2))
+  return kitchenDelay ? base + 6 : base
+}
+
+/**
+ * Evaluates full vs partial cancellation cleanly from current order item statuses.
+ * Returns null if all active items are already preparing/ready (handled by Scenario C).
+ */
+export function evaluatePartialOrFullCancellation(order, now = new Date().toISOString()) {
+  const items = Array.isArray(order?.items) ? order.items : []
+  const activeItems = items.filter((i) => i.itemStatus !== 'cancelled')
+  const queuedItems = activeItems.filter((i) => (i.itemStatus || 'queued') === 'queued')
+  const preparingItems = activeItems.filter(
+    (i) => i.itemStatus === 'preparing' || i.itemStatus === 'ready',
+  )
+
+  const previousSubtotal = roundMoney(order.subtotal)
+  const previousDiscount = roundMoney(order.discountAmount || 0)
+  const previousTax = roundMoney(order.taxAmount || 0)
+  const previousTotal = roundMoney(order.totalAmount)
+
+  if (queuedItems.length > 0 && preparingItems.length === 0) {
+    return {
+      outcome: 'full',
+      cancelledItemIds: queuedItems.map((i) => i.id),
+      orderPatch: {
+        status: 'cancelled',
+        cancelledAt: now,
+        cancellationOutcome: 'full',
+        refundAmount: roundMoney((order.refundAmount || 0) + previousTotal),
+        updatedAt: now,
+      },
+      refundCalculation: {
+        status: 'calculated',
+        note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
+        originalTotal: previousTotal,
+        cancelledSubtotal: previousSubtotal,
+        discountAdjustment: previousDiscount,
+        taxRefunded: previousTax,
+        refundTotal: previousTotal,
+        updatedTotal: 0,
+      },
+    }
+  }
+
+  if (queuedItems.length > 0 && preparingItems.length > 0) {
+    const remainingSubtotal = roundMoney(
+      preparingItems.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0),
+    )
+    const remainingCount = preparingItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0)
+    const nextPricing = calculateOrderPricing(remainingSubtotal, order.promoCode || null)
+    const refundDelta = roundMoney(Math.max(0, previousTotal - nextPricing.totalAmount))
+
+    return {
+      outcome: 'partial',
+      cancelledItemIds: queuedItems.map((i) => i.id),
+      orderPatch: {
+        status: 'preparing',
+        itemCount: remainingCount,
+        subtotal: nextPricing.subtotal,
+        discountAmount: nextPricing.discountAmount,
+        taxableSubtotal: nextPricing.taxableSubtotal,
+        taxAmount: nextPricing.taxAmount,
+        totalAmount: nextPricing.totalAmount,
+        estimatedPrepMinutes: computeEstimatedPrepMinutes(preparingItems, Boolean(order.kitchenDelay)),
+        cancellationOutcome: 'partial',
+        refundAmount: roundMoney((order.refundAmount || 0) + refundDelta),
+        preparingAt: order.preparingAt || now,
+        updatedAt: now,
+      },
+      refundCalculation: {
+        status: 'calculated',
+        note: 'Calculated refund for cancelled items after recalculating promo discount and 5% GST on remaining items (settle with restaurant staff / original payment method).',
+        originalTotal: previousTotal,
+        cancelledSubtotal: roundMoney(
+          queuedItems.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0),
+        ),
+        discountAdjustment: roundMoney(Math.max(0, previousDiscount - nextPricing.discountAmount)),
+        taxRefunded: roundMoney(Math.max(0, previousTax - nextPricing.taxAmount)),
+        refundTotal: refundDelta,
+        updatedTotal: nextPricing.totalAmount,
+      },
+    }
+  }
+
+  return null
+}
+export const PROMO_CODES = {
+  HARVEST15: {
+    code: 'HARVEST15',
+    label: 'Seasonal Special (15% off)',
+    discountRate: 0.15,
+  },
+  FORAGE10: {
+    code: 'FORAGE10',
+    label: 'Table Welcome (10% off)',
+    discountRate: 0.1,
+  },
+}
+
+function roundMoney(amount) {
+  return Number(Number(amount || 0).toFixed(2))
+}
+
+export function normalizePromoCode(rawPromoCode) {
+  if (rawPromoCode === undefined || rawPromoCode === null) return null
+  if (typeof rawPromoCode !== 'string') {
+    throw new HttpError(400, 'INVALID_PROMO_CODE', 'promoCode must be a string.')
+  }
+  const code = rawPromoCode.trim().toUpperCase()
+  if (!code) {
+    throw new HttpError(400, 'INVALID_PROMO_CODE', 'Please enter a promo code.')
+  }
+  if (!Object.hasOwn(PROMO_CODES, code)) {
+    throw new HttpError(
+      400,
+      'INVALID_PROMO_CODE',
+      `Promo code "${code}" is not valid. Try HARVEST15 or FORAGE10.`,
+    )
+  }
+  return code
+}
+
+export function calculateOrderPricing(subtotal, rawPromoCode = null) {
+  const cleanSubtotal = roundMoney(Math.max(0, Number(subtotal || 0)))
+  const promoKey =
+    typeof rawPromoCode === 'string' && Object.hasOwn(PROMO_CODES, rawPromoCode.trim().toUpperCase())
+      ? rawPromoCode.trim().toUpperCase()
+      : null
+  const promo = promoKey ? PROMO_CODES[promoKey] : null
+  const discountRate = promo ? promo.discountRate : 0
+  const discountAmount = cleanSubtotal > 0 ? roundMoney(cleanSubtotal * discountRate) : 0
+  const taxableSubtotal = roundMoney(Math.max(0, cleanSubtotal - discountAmount))
+  const taxAmount = taxableSubtotal > 0 ? roundMoney(taxableSubtotal * TAX_RATE) : 0
+  const totalAmount = roundMoney(taxableSubtotal + taxAmount)
+
+  return {
+    subtotal: cleanSubtotal,
+    promoCode: promo ? promo.code : null,
+    promoLabel: promo ? promo.label : null,
+    discountRate,
+    discountAmount,
+    taxableSubtotal,
+    taxRate: TAX_RATE,
+    taxAmount,
+    totalAmount,
+  }
+}
 
 export function isValidUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value.trim())
@@ -101,6 +256,40 @@ export function normalizeSpecialInstructions(value) {
     )
   }
   return trimmed
+}
+
+/**
+ * Matches a menu item against a search string across verified dish metadata,
+ * ingredients, dietary tags, and allergens (multi-term queries match all terms).
+ */
+export function matchesMenuSearch(item, searchQuery) {
+  const trimmed = typeof searchQuery === 'string' ? searchQuery.trim().toLowerCase() : ''
+  if (!trimmed) return true
+
+  const ingredients = Array.isArray(item?.featuredIngredients)
+    ? item.featuredIngredients.map((i) => i.name).join(' ')
+    : ''
+  const dietaryTags = Array.isArray(item?.dietaryTags) ? item.dietaryTags.join(' ') : ''
+  const allergens = Array.isArray(item?.allergens) ? item.allergens.join(' ') : ''
+
+  const haystack = [
+    item?.name,
+    item?.description,
+    item?.detailedDescription,
+    item?.category,
+    item?.subcategory,
+    item?.spiceLevel,
+    item?.chefNote,
+    ingredients,
+    dietaryTags,
+    allergens,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+  const terms = trimmed.split(/\s+/).filter(Boolean)
+  return terms.every((term) => haystack.includes(term))
 }
 
 export function getGroupLimits(group) {

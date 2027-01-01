@@ -4,7 +4,15 @@ import {
   DEFAULT_MENU_ITEMS,
   DEFAULT_SUBCATEGORIES,
 } from '../data/defaultMenu.js'
-import { HttpError, resolveCartCustomization } from '../validation.js'
+import {
+  HttpError,
+  calculateOrderPricing,
+  computeEstimatedPrepMinutes,
+  evaluatePartialOrFullCancellation,
+  matchesMenuSearch,
+  normalizePromoCode,
+  resolveCartCustomization,
+} from '../validation.js'
 
 function sumOptionsDelta(selectedOptions) {
   return Number(
@@ -30,7 +38,6 @@ export class MemoryStore {
 
   async getMenu({ category, subcategory, search } = {}) {
     let items = this.menuItems
-      .filter((item) => item.available)
       .slice()
       .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id)
 
@@ -41,12 +48,7 @@ export class MemoryStore {
       items = items.filter((item) => item.subcategory.toLowerCase() === subcategory.toLowerCase())
     }
     if (search && search.trim()) {
-      const q = search.trim().toLowerCase()
-      items = items.filter((item) =>
-        `${item.name} ${item.description} ${item.detailedDescription || ''} ${item.category} ${item.subcategory}`
-          .toLowerCase()
-          .includes(q),
-      )
+      items = items.filter((item) => matchesMenuSearch(item, search))
     }
 
     const activeCategories = this.categories
@@ -100,6 +102,7 @@ export class MemoryStore {
       id,
       customerName: customerName ?? null,
       orderType: orderType || 'Dine-in',
+      promoCode: null,
       createdAt: now,
       updatedAt: now,
       lastActiveAt: now,
@@ -164,17 +167,43 @@ export class MemoryStore {
       })
     }
 
+    const session = this.sessions.get(sessionId)
+    const pricing = calculateOrderPricing(subtotal, session?.promoCode || null)
+
     return {
       sessionId,
       items,
       itemCount,
-      subtotal,
-      totalAmount: subtotal,
+      ...pricing,
     }
   }
 
   async getCart(sessionId) {
     await this.getSession(sessionId)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async setCartPromo(sessionId, rawPromoCode) {
+    const session = await this.getSession(sessionId)
+    const promoCode = normalizePromoCode(rawPromoCode)
+    const updated = {
+      ...session,
+      promoCode,
+      updatedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    }
+    this.sessions.set(sessionId, updated)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async clearCartPromo(sessionId) {
+    const session = await this.getSession(sessionId)
+    this.sessions.set(sessionId, {
+      ...session,
+      promoCode: null,
+      updatedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    })
     return this._buildCartSummary(sessionId)
   }
 
@@ -386,6 +415,18 @@ export class MemoryStore {
     })
 
     const now = new Date().toISOString()
+    const itemsSnapshot = cartSummary.items.map((item, idx) => ({
+      id: idx + 1,
+      menuItemId: item.menuItemId,
+      name: item.name,
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+      lineTotal: item.lineTotal,
+      veg: item.veg,
+      itemStatus: 'queued',
+      selectedOptions: structuredClone(item.selectedOptions || []),
+      specialInstructions: item.specialInstructions || '',
+    }))
     const order = {
       id: randomUUID(),
       orderNumber: `FL-${this.nextOrderNumber++}`,
@@ -395,24 +436,35 @@ export class MemoryStore {
       status: 'received',
       itemCount: cartSummary.itemCount,
       subtotal: cartSummary.subtotal,
+      promoCode: cartSummary.promoCode,
+      promoLabel: cartSummary.promoLabel,
+      discountRate: cartSummary.discountRate,
+      discountAmount: cartSummary.discountAmount,
+      taxableSubtotal: cartSummary.taxableSubtotal,
+      taxRate: cartSummary.taxRate,
+      taxAmount: cartSummary.taxAmount,
       totalAmount: cartSummary.totalAmount,
+      tableNumber: effectiveType === 'Dine-in' ? 'Table 04' : 'Takeaway Counter',
+      estimatedPrepMinutes: computeEstimatedPrepMinutes(itemsSnapshot, false),
+      kitchenDelay: false,
+      serverNotified: false,
+      cancellationOutcome: null,
+      refundAmount: 0,
+      receivedAt: now,
+      preparingAt: null,
+      readyAt: null,
+      cancelledAt: null,
       createdAt: now,
       updatedAt: now,
-      items: cartSummary.items.map((item, idx) => ({
-        id: idx + 1,
-        menuItemId: item.menuItemId,
-        name: item.name,
-        unitPrice: item.unitPrice,
-        quantity: item.quantity,
-        lineTotal: item.lineTotal,
-        veg: item.veg,
-        selectedOptions: structuredClone(item.selectedOptions || []),
-        specialInstructions: item.specialInstructions || '',
-      })),
+      items: itemsSnapshot,
     }
 
     this.orders.set(order.id, order)
     this.carts.set(sessionId, [])
+    const updatedSession = this.sessions.get(sessionId)
+    if (updatedSession) {
+      updatedSession.promoCode = null
+    }
     return structuredClone(order)
   }
 
@@ -437,8 +489,126 @@ export class MemoryStore {
     if (!order) {
       throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
     }
+    const now = new Date().toISOString()
     order.status = status
-    order.updatedAt = new Date().toISOString()
+    order.updatedAt = now
+
+    if (status === 'preparing') {
+      if (!order.preparingAt) order.preparingAt = now
+      for (const item of order.items) {
+        if (item.itemStatus === 'queued') item.itemStatus = 'preparing'
+      }
+    } else if (status === 'ready') {
+      if (!order.preparingAt) order.preparingAt = now
+      if (!order.readyAt) order.readyAt = now
+      order.kitchenDelay = false
+      for (const item of order.items) {
+        if (item.itemStatus !== 'cancelled') item.itemStatus = 'ready'
+      }
+    } else if (status === 'cancelled') {
+      order.cancelledAt = now
+      for (const item of order.items) {
+        item.itemStatus = 'cancelled'
+      }
+    }
     return structuredClone(order)
+  }
+
+  async updateOrderKitchen(orderId, { action, itemId } = {}) {
+    const order = this.orders.get(orderId)
+    if (!order) {
+      throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+    }
+    const now = new Date().toISOString()
+
+    if (action === 'notify_server') {
+      order.serverNotified = true
+      order.updatedAt = now
+      return structuredClone(order)
+    }
+
+    if (order.status === 'cancelled' || order.status === 'completed') {
+      throw new HttpError(409, 'ORDER_CLOSED', `Cannot modify closed order (${order.status}).`)
+    }
+
+    if (action === 'start_item') {
+      const target =
+        itemId !== undefined
+          ? order.items.find((i) => i.id === Number(itemId) && i.itemStatus !== 'cancelled')
+          : order.items.find((i) => i.itemStatus === 'queued')
+      if (target) {
+        target.itemStatus = 'preparing'
+      }
+      if (order.items.some((i) => i.itemStatus === 'preparing')) {
+        order.status = 'preparing'
+        if (!order.preparingAt) order.preparingAt = now
+      }
+    } else if (action === 'start_all') {
+      return this.updateOrderStatus(orderId, 'preparing')
+    } else if (action === 'toggle_delay') {
+      order.kitchenDelay = !order.kitchenDelay
+      order.estimatedPrepMinutes = computeEstimatedPrepMinutes(order.items, order.kitchenDelay)
+    } else if (action === 'mark_ready') {
+      return this.updateOrderStatus(orderId, 'ready')
+    } else {
+      throw new HttpError(400, 'INVALID_KITCHEN_ACTION', 'Unsupported kitchen action.')
+    }
+
+    order.updatedAt = now
+    return structuredClone(order)
+  }
+
+  async cancelOrder(orderId) {
+    const order = this.orders.get(orderId)
+    if (!order) {
+      throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+    }
+    if (order.status === 'ready' || order.status === 'completed') {
+      throw new HttpError(
+        409,
+        'CANCELLATION_UNAVAILABLE',
+        'Order has already been prepared and cannot be cancelled.',
+      )
+    }
+
+    const now = new Date().toISOString()
+    const evaluation = evaluatePartialOrFullCancellation(order, now)
+    if (!evaluation) {
+      const keptItems = order.items
+        .filter((i) => i.itemStatus !== 'cancelled')
+        .map((i) => structuredClone(i))
+      return {
+        outcome: 'unavailable',
+        reason: 'already_preparing',
+        message: 'This order is already being prepared and cannot be cancelled.',
+        order: structuredClone(order),
+        cancelledItems: [],
+        keptItems,
+        refundCalculation: null,
+      }
+    }
+
+    const cancelledIdSet = new Set(evaluation.cancelledItemIds)
+    for (const item of order.items) {
+      if (cancelledIdSet.has(item.id)) {
+        item.itemStatus = 'cancelled'
+      }
+    }
+    Object.assign(order, evaluation.orderPatch)
+
+    const cancelledItems = order.items
+      .filter((i) => cancelledIdSet.has(i.id))
+      .map((i) => structuredClone(i))
+    const keptItems = order.items
+      .filter((i) => i.itemStatus !== 'cancelled')
+      .map((i) => structuredClone(i))
+
+    return {
+      outcome: evaluation.outcome,
+      order: structuredClone(order),
+      cancelledItems,
+      keptItems,
+      refundCalculation: evaluation.refundCalculation,
+    }
   }
 }

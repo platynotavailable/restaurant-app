@@ -227,6 +227,24 @@ export function createApp(store, { databaseMode = 'memory-fallback', supabaseCon
     }),
   )
 
+  app.post(
+    '/api/cart/promo',
+    asyncHandler(async (req, res) => {
+      const sessionId = getSessionIdFromRequest(req)
+      const cart = await store.setCartPromo(sessionId, req.body?.promoCode)
+      res.json({ cart })
+    }),
+  )
+
+  app.delete(
+    '/api/cart/promo',
+    asyncHandler(async (req, res) => {
+      const sessionId = getSessionIdFromRequest(req)
+      const cart = await store.clearCartPromo(sessionId)
+      res.json({ cart })
+    }),
+  )
+
   // Order placement & status tracking
   app.post(
     '/api/orders',
@@ -282,6 +300,35 @@ export function createApp(store, { databaseMode = 'memory-fallback', supabaseCon
       const status = validateOrderStatus(req.body?.status)
       const order = await store.updateOrderStatus(orderId, status)
       res.json({ order })
+    }),
+  )
+
+  app.patch(
+    '/api/orders/:orderId/kitchen',
+    asyncHandler(async (req, res) => {
+      const orderId = requireUuid(req.params.orderId, 'orderId')
+      const order = await store.updateOrderKitchen(orderId, {
+        action: typeof req.body?.action === 'string' ? req.body.action : '',
+        itemId: req.body?.itemId,
+      })
+      res.json({ order })
+    }),
+  )
+
+  app.post(
+    '/api/orders/:orderId/cancel',
+    asyncHandler(async (req, res) => {
+      const orderId = requireUuid(req.params.orderId, 'orderId')
+      const requestedSessionId = req.get('x-session-id') || req.query.sessionId || req.body?.sessionId
+      if (requestedSessionId) {
+        const sessionId = requireUuid(requestedSessionId, 'sessionId')
+        const existing = await store.getOrderById(orderId)
+        if (existing.sessionId !== sessionId) {
+          throw new HttpError(403, 'FORBIDDEN', 'Order does not belong to this customer session.')
+        }
+      }
+      const result = await store.cancelOrder(orderId)
+      res.json(result)
     }),
   )
 

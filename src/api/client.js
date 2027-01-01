@@ -1,15 +1,20 @@
 import {
   staticAddCartItem,
+  staticApplyPromoCode,
+  staticCancelOrder,
   staticFetchCart,
   staticFetchMenu,
   staticFetchOrderById,
   staticFetchOrdersBySession,
   staticFetchSession,
   staticPlaceOrder,
+  staticRemovePromoCode,
   staticSaveSession,
   staticUpdateCartItemQuantity,
   staticUpdateCartLineItem,
   staticUpdateCartLineItemQuantity,
+  staticUpdateOrderKitchen,
+  staticUpdateOrderStatus,
 } from './staticStore'
 
 const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === 'true'
@@ -79,6 +84,25 @@ export async function fetchSession(sessionId) {
 export async function fetchCart(sessionId) {
   if (IS_STATIC_MODE) return staticFetchCart(sessionId)
   const data = await request('/api/cart', { sessionId })
+  return data.cart
+}
+
+export async function applyPromoCode(sessionId, promoCode) {
+  if (IS_STATIC_MODE) return staticApplyPromoCode(sessionId, promoCode)
+  const data = await request('/api/cart/promo', {
+    method: 'POST',
+    sessionId,
+    body: { promoCode },
+  })
+  return data.cart
+}
+
+export async function removePromoCode(sessionId) {
+  if (IS_STATIC_MODE) return staticRemovePromoCode(sessionId)
+  const data = await request('/api/cart/promo', {
+    method: 'DELETE',
+    sessionId,
+  })
   return data.cart
 }
 
@@ -173,4 +197,31 @@ export async function fetchOrderById(sessionId, orderId) {
     sessionId,
   })
   return data.order
+}
+
+export async function updateOrderStatus(orderId, status) {
+  if (IS_STATIC_MODE) return staticUpdateOrderStatus(orderId, status)
+  const data = await request(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+    method: 'PATCH',
+    body: { status },
+  })
+  return data.order
+}
+
+export async function updateOrderKitchen(orderId, { action, itemId } = {}) {
+  if (IS_STATIC_MODE) return staticUpdateOrderKitchen(orderId, { action, itemId })
+  const data = await request(`/api/orders/${encodeURIComponent(orderId)}/kitchen`, {
+    method: 'PATCH',
+    body: { action, itemId },
+  })
+  return data.order
+}
+
+export async function cancelOrder(sessionId, orderId) {
+  if (IS_STATIC_MODE) return staticCancelOrder(sessionId, orderId)
+  return request(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    sessionId,
+    body: {},
+  })
 }

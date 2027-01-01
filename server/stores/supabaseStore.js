@@ -1,5 +1,14 @@
 import { createClient } from '@supabase/supabase-js'
-import { HttpError, resolveCartCustomization } from '../validation.js'
+import {
+  HttpError,
+  PROMO_CODES,
+  calculateOrderPricing,
+  computeEstimatedPrepMinutes,
+  evaluatePartialOrFullCancellation,
+  matchesMenuSearch,
+  normalizePromoCode,
+  resolveCartCustomization,
+} from '../validation.js'
 
 const MENU_ITEM_SELECT =
   'id, category_id, subcategory_id, name, description, detailed_description, serving_info, price, image_key, is_vegetarian, is_available, display_order, dietary_tags, allergens, spice_level, prep_time, calories, menu_badges, chef_note, featured_ingredients, customization_groups, menu_categories(name), menu_subcategories(name)'
@@ -59,6 +68,7 @@ function mapSession(row) {
     id: row.id,
     customerName: row.customer_name,
     orderType: row.order_type,
+    promoCode: row.promo_code || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastActiveAt: row.last_active_at,
@@ -66,6 +76,13 @@ function mapSession(row) {
 }
 
 function mapOrder(row) {
+  const subtotal = Number(row.subtotal)
+  const promoCode = row.promo_code || null
+  const promo = promoCode && PROMO_CODES[promoCode] ? PROMO_CODES[promoCode] : null
+  const discountAmount = Number(row.discount_amount || 0)
+  const taxRate = row.tax_rate !== undefined && row.tax_rate !== null ? Number(row.tax_rate) : 0.05
+  const taxAmount = Number(row.tax_amount || 0)
+
   return {
     id: row.id,
     orderNumber: row.order_number,
@@ -74,8 +91,25 @@ function mapOrder(row) {
     orderType: row.order_type,
     status: row.status,
     itemCount: row.item_count,
-    subtotal: Number(row.subtotal),
+    subtotal,
+    promoCode,
+    promoLabel: promo?.label || null,
+    discountRate: promo?.discountRate || 0,
+    discountAmount,
+    taxableSubtotal: Number(Math.max(0, subtotal - discountAmount).toFixed(2)),
+    taxRate,
+    taxAmount,
     totalAmount: Number(row.total_amount),
+    tableNumber: row.table_number || (row.order_type === 'Dine-in' ? 'Table 04' : 'Takeaway Counter'),
+    estimatedPrepMinutes: row.estimated_prep_minutes || 15,
+    kitchenDelay: Boolean(row.kitchen_delay),
+    serverNotified: Boolean(row.server_notified),
+    cancellationOutcome: row.cancellation_outcome || null,
+    refundAmount: Number(row.refund_amount || 0),
+    receivedAt: row.received_at || row.created_at,
+    preparingAt: row.preparing_at || null,
+    readyAt: row.ready_at || null,
+    cancelledAt: row.cancelled_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     items: (row.order_items || [])
@@ -89,6 +123,7 @@ function mapOrder(row) {
         quantity: oi.quantity,
         lineTotal: Number(oi.line_total),
         veg: Boolean(oi.is_vegetarian),
+        itemStatus: oi.item_status || 'queued',
         selectedOptions: Array.isArray(oi.selected_options) ? oi.selected_options : [],
         specialInstructions: oi.special_instructions || '',
       })),
@@ -137,7 +172,6 @@ export class SupabaseStore {
         this.client
           .from('menu_items')
           .select(MENU_ITEM_SELECT)
-          .eq('is_available', true)
           .order('display_order', { ascending: true })
           .order('id', { ascending: true }),
       ])
@@ -166,12 +200,7 @@ export class SupabaseStore {
       items = items.filter((item) => item.subcategory.toLowerCase() === subcategory.toLowerCase())
     }
     if (search && search.trim()) {
-      const q = search.trim().toLowerCase()
-      items = items.filter((item) =>
-        `${item.name} ${item.description} ${item.detailedDescription || ''} ${item.category} ${item.subcategory}`
-          .toLowerCase()
-          .includes(q),
-      )
+      items = items.filter((item) => matchesMenuSearch(item, search))
     }
 
     return { categories, subcategoriesByCategory, items }
@@ -255,14 +284,19 @@ export class SupabaseStore {
     return mapSession(data)
   }
 
-  async _buildCartSummary(sessionId) {
-    const { data, error } = await this.client
-      .from('cart_items')
-      .select(
-        'id, menu_item_id, config_key, selected_options, special_instructions, quantity, menu_items(id, name, description, price, image_key, is_vegetarian, is_available)',
-      )
-      .eq('session_id', sessionId)
-      .order('id', { ascending: true })
+  async _buildCartSummary(sessionId, sessionPromoCode = undefined) {
+    const [{ data, error }, promoCode] = await Promise.all([
+      this.client
+        .from('cart_items')
+        .select(
+          'id, menu_item_id, config_key, selected_options, special_instructions, quantity, menu_items(id, name, description, price, image_key, is_vegetarian, is_available)',
+        )
+        .eq('session_id', sessionId)
+        .order('id', { ascending: true }),
+      sessionPromoCode !== undefined
+        ? Promise.resolve(sessionPromoCode)
+        : this.getSession(sessionId).then((s) => s.promoCode || null),
+    ])
 
     if (error) this._throwDbError(error, 'Failed to load cart.')
 
@@ -299,18 +333,39 @@ export class SupabaseStore {
       })
     }
 
+    const pricing = calculateOrderPricing(subtotal, promoCode)
     return {
       sessionId,
       items,
       itemCount,
-      subtotal,
-      totalAmount: subtotal,
+      ...pricing,
     }
   }
 
   async getCart(sessionId) {
+    const session = await this.getSession(sessionId)
+    return this._buildCartSummary(sessionId, session.promoCode || null)
+  }
+
+  async setCartPromo(sessionId, rawPromoCode) {
     await this.getSession(sessionId)
-    return this._buildCartSummary(sessionId)
+    const promoCode = normalizePromoCode(rawPromoCode)
+    const { error } = await this.client
+      .from('customer_sessions')
+      .update({ promo_code: promoCode, last_active_at: new Date().toISOString() })
+      .eq('id', sessionId)
+    if (error) this._throwDbError(error, 'Failed to apply promo code.')
+    return this._buildCartSummary(sessionId, promoCode)
+  }
+
+  async clearCartPromo(sessionId) {
+    await this.getSession(sessionId)
+    const { error } = await this.client
+      .from('customer_sessions')
+      .update({ promo_code: null, last_active_at: new Date().toISOString() })
+      .eq('id', sessionId)
+    if (error) this._throwDbError(error, 'Failed to remove promo code.')
+    return this._buildCartSummary(sessionId, null)
   }
 
   async addCartItem(sessionId, menuItemId, quantityDelta = 1, customization = {}) {
@@ -564,14 +619,38 @@ export class SupabaseStore {
       this._throwDbError(error, 'Failed to place order.')
     }
 
+    const promoCode = data.promoCode || null
+    const promo = promoCode && PROMO_CODES[promoCode] ? PROMO_CODES[promoCode] : null
+    const subtotal = Number(data.subtotal)
+    const discountAmount = Number(data.discountAmount || 0)
+
     return {
       ...data,
-      subtotal: Number(data.subtotal),
+      subtotal,
+      promoCode,
+      promoLabel: promo?.label || null,
+      discountRate: promo?.discountRate || 0,
+      discountAmount,
+      taxableSubtotal: Number(Math.max(0, subtotal - discountAmount).toFixed(2)),
+      taxRate: data.taxRate !== undefined ? Number(data.taxRate) : 0.05,
+      taxAmount: Number(data.taxAmount || 0),
       totalAmount: Number(data.totalAmount),
+      tableNumber:
+        data.tableNumber || (data.orderType === 'Dine-in' ? 'Table 04' : 'Takeaway Counter'),
+      estimatedPrepMinutes: data.estimatedPrepMinutes || 15,
+      kitchenDelay: Boolean(data.kitchenDelay),
+      serverNotified: Boolean(data.serverNotified),
+      cancellationOutcome: data.cancellationOutcome || null,
+      refundAmount: Number(data.refundAmount || 0),
+      receivedAt: data.receivedAt || data.createdAt,
+      preparingAt: data.preparingAt || null,
+      readyAt: data.readyAt || null,
+      cancelledAt: data.cancelledAt || null,
       items: (data.items || []).map((item) => ({
         ...item,
         unitPrice: Number(item.unitPrice),
         lineTotal: Number(item.lineTotal),
+        itemStatus: item.itemStatus || 'queued',
         selectedOptions: Array.isArray(item.selectedOptions) ? item.selectedOptions : [],
         specialInstructions: item.specialInstructions || '',
       })),
@@ -608,9 +687,37 @@ export class SupabaseStore {
   }
 
   async updateOrderStatus(orderId, status) {
+    const existing = await this.getOrderById(orderId)
+    const now = new Date().toISOString()
+    const patch = { status }
+
+    if (status === 'preparing') {
+      if (!existing.preparingAt) patch.preparing_at = now
+      await this.client
+        .from('order_items')
+        .update({ item_status: 'preparing' })
+        .eq('order_id', orderId)
+        .eq('item_status', 'queued')
+    } else if (status === 'ready') {
+      if (!existing.preparingAt) patch.preparing_at = now
+      if (!existing.readyAt) patch.ready_at = now
+      patch.kitchen_delay = false
+      await this.client
+        .from('order_items')
+        .update({ item_status: 'ready' })
+        .eq('order_id', orderId)
+        .neq('item_status', 'cancelled')
+    } else if (status === 'cancelled') {
+      patch.cancelled_at = now
+      await this.client
+        .from('order_items')
+        .update({ item_status: 'cancelled' })
+        .eq('order_id', orderId)
+    }
+
     const { data, error } = await this.client
       .from('orders')
-      .update({ status })
+      .update(patch)
       .eq('id', orderId)
       .select('*, order_items(*)')
       .single()
@@ -623,5 +730,135 @@ export class SupabaseStore {
     }
 
     return mapOrder(data)
+  }
+
+  async updateOrderKitchen(orderId, { action, itemId } = {}) {
+    const existing = await this.getOrderById(orderId)
+    const now = new Date().toISOString()
+
+    if (action === 'notify_server') {
+      const { data, error } = await this.client
+        .from('orders')
+        .update({ server_notified: true })
+        .eq('id', orderId)
+        .select('*, order_items(*)')
+        .single()
+      if (error) this._throwDbError(error, 'Failed to notify floor staff.')
+      return mapOrder(data)
+    }
+
+    if (existing.status === 'cancelled' || existing.status === 'completed') {
+      throw new HttpError(409, 'ORDER_CLOSED', `Cannot modify closed order (${existing.status}).`)
+    }
+
+    if (action === 'start_item') {
+      const target =
+        itemId !== undefined
+          ? existing.items.find((i) => i.id === Number(itemId) && i.itemStatus !== 'cancelled')
+          : existing.items.find((i) => i.itemStatus === 'queued')
+      if (target) {
+        const { error: itemErr } = await this.client
+          .from('order_items')
+          .update({ item_status: 'preparing' })
+          .eq('order_id', orderId)
+          .eq('id', target.id)
+        if (itemErr) this._throwDbError(itemErr, 'Failed to update order item status.')
+        const patch = { status: 'preparing' }
+        if (!existing.preparingAt) patch.preparing_at = now
+        const { error: ordErr } = await this.client.from('orders').update(patch).eq('id', orderId)
+        if (ordErr) this._throwDbError(ordErr, 'Failed to update order status.')
+      }
+      return this.getOrderById(orderId)
+    }
+
+    if (action === 'start_all') {
+      return this.updateOrderStatus(orderId, 'preparing')
+    }
+
+    if (action === 'toggle_delay') {
+      const nextDelay = !existing.kitchenDelay
+      const nextEta = computeEstimatedPrepMinutes(existing.items, nextDelay)
+      const { data, error } = await this.client
+        .from('orders')
+        .update({ kitchen_delay: nextDelay, estimated_prep_minutes: nextEta })
+        .eq('id', orderId)
+        .select('*, order_items(*)')
+        .single()
+      if (error) this._throwDbError(error, 'Failed to update kitchen delay status.')
+      return mapOrder(data)
+    }
+
+    if (action === 'mark_ready') {
+      return this.updateOrderStatus(orderId, 'ready')
+    }
+
+    throw new HttpError(400, 'INVALID_KITCHEN_ACTION', 'Unsupported kitchen action.')
+  }
+
+  async cancelOrder(orderId) {
+    const existing = await this.getOrderById(orderId)
+    if (existing.status === 'ready' || existing.status === 'completed') {
+      throw new HttpError(
+        409,
+        'CANCELLATION_UNAVAILABLE',
+        'Order has already been prepared and cannot be cancelled.',
+      )
+    }
+
+    const now = new Date().toISOString()
+    const evaluation = evaluatePartialOrFullCancellation(existing, now)
+    if (!evaluation) {
+      const keptItems = existing.items.filter((i) => i.itemStatus !== 'cancelled')
+      return {
+        outcome: 'unavailable',
+        reason: 'already_preparing',
+        message: 'This order is already being prepared and cannot be cancelled.',
+        order: existing,
+        cancelledItems: [],
+        keptItems,
+        refundCalculation: null,
+      }
+    }
+
+    const { error: itemErr } = await this.client
+      .from('order_items')
+      .update({ item_status: 'cancelled' })
+      .eq('order_id', orderId)
+      .in('id', evaluation.cancelledItemIds)
+    if (itemErr) this._throwDbError(itemErr, 'Failed to cancel eligible order items.')
+
+    const patch = {
+      status: evaluation.orderPatch.status,
+      cancellation_outcome: evaluation.orderPatch.cancellationOutcome,
+      refund_amount: evaluation.orderPatch.refundAmount,
+    }
+    if (evaluation.orderPatch.cancelledAt) patch.cancelled_at = evaluation.orderPatch.cancelledAt
+    if (evaluation.orderPatch.preparingAt) patch.preparing_at = evaluation.orderPatch.preparingAt
+    if (evaluation.orderPatch.itemCount !== undefined) {
+      patch.item_count = evaluation.orderPatch.itemCount
+      patch.subtotal = evaluation.orderPatch.subtotal
+      patch.discount_amount = evaluation.orderPatch.discountAmount
+      patch.tax_amount = evaluation.orderPatch.taxAmount
+      patch.total_amount = evaluation.orderPatch.totalAmount
+      patch.estimated_prep_minutes = evaluation.orderPatch.estimatedPrepMinutes
+    }
+
+    const { data, error } = await this.client
+      .from('orders')
+      .update(patch)
+      .eq('id', orderId)
+      .select('*, order_items(*)')
+      .single()
+    if (error) this._throwDbError(error, 'Failed to update cancelled order.')
+
+    const updatedOrder = mapOrder(data)
+    const cancelledIdSet = new Set(evaluation.cancelledItemIds)
+    return {
+      outcome: evaluation.outcome,
+      order: updatedOrder,
+      cancelledItems: updatedOrder.items.filter((i) => cancelledIdSet.has(i.id)),
+      keptItems: updatedOrder.items.filter((i) => i.itemStatus !== 'cancelled'),
+      refundCalculation: evaluation.refundCalculation,
+    }
   }
 }
