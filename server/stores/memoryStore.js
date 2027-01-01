@@ -4,7 +4,13 @@ import {
   DEFAULT_MENU_ITEMS,
   DEFAULT_SUBCATEGORIES,
 } from '../data/defaultMenu.js'
-import { HttpError, matchesMenuSearch, resolveCartCustomization } from '../validation.js'
+import {
+  HttpError,
+  calculateOrderPricing,
+  matchesMenuSearch,
+  normalizePromoCode,
+  resolveCartCustomization,
+} from '../validation.js'
 
 function sumOptionsDelta(selectedOptions) {
   return Number(
@@ -94,6 +100,7 @@ export class MemoryStore {
       id,
       customerName: customerName ?? null,
       orderType: orderType || 'Dine-in',
+      promoCode: null,
       createdAt: now,
       updatedAt: now,
       lastActiveAt: now,
@@ -158,17 +165,43 @@ export class MemoryStore {
       })
     }
 
+    const session = this.sessions.get(sessionId)
+    const pricing = calculateOrderPricing(subtotal, session?.promoCode || null)
+
     return {
       sessionId,
       items,
       itemCount,
-      subtotal,
-      totalAmount: subtotal,
+      ...pricing,
     }
   }
 
   async getCart(sessionId) {
     await this.getSession(sessionId)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async setCartPromo(sessionId, rawPromoCode) {
+    const session = await this.getSession(sessionId)
+    const promoCode = normalizePromoCode(rawPromoCode)
+    const updated = {
+      ...session,
+      promoCode,
+      updatedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    }
+    this.sessions.set(sessionId, updated)
+    return this._buildCartSummary(sessionId)
+  }
+
+  async clearCartPromo(sessionId) {
+    const session = await this.getSession(sessionId)
+    this.sessions.set(sessionId, {
+      ...session,
+      promoCode: null,
+      updatedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    })
     return this._buildCartSummary(sessionId)
   }
 
@@ -389,6 +422,13 @@ export class MemoryStore {
       status: 'received',
       itemCount: cartSummary.itemCount,
       subtotal: cartSummary.subtotal,
+      promoCode: cartSummary.promoCode,
+      promoLabel: cartSummary.promoLabel,
+      discountRate: cartSummary.discountRate,
+      discountAmount: cartSummary.discountAmount,
+      taxableSubtotal: cartSummary.taxableSubtotal,
+      taxRate: cartSummary.taxRate,
+      taxAmount: cartSummary.taxAmount,
       totalAmount: cartSummary.totalAmount,
       createdAt: now,
       updatedAt: now,
@@ -407,6 +447,10 @@ export class MemoryStore {
 
     this.orders.set(order.id, order)
     this.carts.set(sessionId, [])
+    const updatedSession = this.sessions.get(sessionId)
+    if (updatedSession) {
+      updatedSession.promoCode = null
+    }
     return structuredClone(order)
   }
 

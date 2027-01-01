@@ -82,10 +82,13 @@ CREATE TABLE IF NOT EXISTS public.customer_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_name TEXT CHECK (customer_name IS NULL OR char_length(customer_name) <= 80),
   order_type TEXT NOT NULL DEFAULT 'Dine-in' CHECK (order_type IN ('Dine-in', 'Takeaway')),
+  promo_code TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.customer_sessions ADD COLUMN IF NOT EXISTS promo_code TEXT;
 
 -- 5. Cart Items (per customer session & dish customization configuration)
 CREATE TABLE IF NOT EXISTS public.cart_items (
@@ -127,10 +130,19 @@ CREATE TABLE IF NOT EXISTS public.orders (
     CHECK (status IN ('received', 'preparing', 'ready', 'completed', 'cancelled')),
   item_count INTEGER NOT NULL CHECK (item_count > 0),
   subtotal NUMERIC(10, 2) NOT NULL CHECK (subtotal >= 0),
+  promo_code TEXT,
+  discount_amount NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+  tax_rate NUMERIC(5, 4) NOT NULL DEFAULT 0.05 CHECK (tax_rate >= 0),
+  tax_amount NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
   total_amount NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS promo_code TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(5, 4) NOT NULL DEFAULT 0.05;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(10, 2) NOT NULL DEFAULT 0;
 
 -- 7. Order Items (line-item price/name snapshots at order placement time)
 CREATE TABLE IF NOT EXISTS public.order_items (
@@ -196,6 +208,13 @@ DECLARE
   v_effective_type TEXT;
   v_item_count INTEGER;
   v_subtotal NUMERIC(10, 2);
+  v_promo_code TEXT;
+  v_discount_rate NUMERIC(5, 4);
+  v_discount_amount NUMERIC(10, 2);
+  v_taxable NUMERIC(10, 2);
+  v_tax_rate NUMERIC(5, 4) := 0.05;
+  v_tax_amount NUMERIC(10, 2);
+  v_total_amount NUMERIC(10, 2);
   v_unavailable_count INTEGER;
   v_items JSONB;
 BEGIN
@@ -243,9 +262,24 @@ BEGIN
     RAISE EXCEPTION 'ITEM_UNAVAILABLE';
   END IF;
 
+  v_promo_code := NULLIF(UPPER(BTRIM(COALESCE(v_session.promo_code, ''))), '');
+  v_discount_rate := CASE
+    WHEN v_promo_code = 'HARVEST15' THEN 0.15
+    WHEN v_promo_code = 'FORAGE10' THEN 0.10
+    ELSE 0
+  END;
+  IF v_discount_rate = 0 THEN
+    v_promo_code := NULL;
+  END IF;
+  v_discount_amount := ROUND(v_subtotal * v_discount_rate, 2);
+  v_taxable := GREATEST(0, ROUND(v_subtotal - v_discount_amount, 2));
+  v_tax_amount := ROUND(v_taxable * v_tax_rate, 2);
+  v_total_amount := ROUND(v_taxable + v_tax_amount, 2);
+
   UPDATE public.customer_sessions
   SET customer_name = v_effective_name,
       order_type = v_effective_type,
+      promo_code = NULL,
       last_active_at = NOW()
   WHERE id = p_session_id;
 
@@ -257,6 +291,10 @@ BEGIN
     status,
     item_count,
     subtotal,
+    promo_code,
+    discount_amount,
+    tax_rate,
+    tax_amount,
     total_amount
   )
   VALUES (
@@ -267,7 +305,11 @@ BEGIN
     'received',
     v_item_count,
     v_subtotal,
-    v_subtotal
+    v_promo_code,
+    v_discount_amount,
+    v_tax_rate,
+    v_tax_amount,
+    v_total_amount
   )
   RETURNING * INTO v_order;
 
@@ -339,6 +381,10 @@ BEGIN
     'status', v_order.status,
     'itemCount', v_order.item_count,
     'subtotal', v_order.subtotal,
+    'promoCode', v_order.promo_code,
+    'discountAmount', v_order.discount_amount,
+    'taxRate', v_order.tax_rate,
+    'taxAmount', v_order.tax_amount,
     'totalAmount', v_order.total_amount,
     'createdAt', v_order.created_at,
     'updatedAt', v_order.updated_at,

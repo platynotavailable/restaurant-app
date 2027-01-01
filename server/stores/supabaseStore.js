@@ -1,5 +1,12 @@
 import { createClient } from '@supabase/supabase-js'
-import { HttpError, matchesMenuSearch, resolveCartCustomization } from '../validation.js'
+import {
+  HttpError,
+  PROMO_CODES,
+  calculateOrderPricing,
+  matchesMenuSearch,
+  normalizePromoCode,
+  resolveCartCustomization,
+} from '../validation.js'
 
 const MENU_ITEM_SELECT =
   'id, category_id, subcategory_id, name, description, detailed_description, serving_info, price, image_key, is_vegetarian, is_available, display_order, dietary_tags, allergens, spice_level, prep_time, calories, menu_badges, chef_note, featured_ingredients, customization_groups, menu_categories(name), menu_subcategories(name)'
@@ -59,6 +66,7 @@ function mapSession(row) {
     id: row.id,
     customerName: row.customer_name,
     orderType: row.order_type,
+    promoCode: row.promo_code || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastActiveAt: row.last_active_at,
@@ -66,6 +74,13 @@ function mapSession(row) {
 }
 
 function mapOrder(row) {
+  const subtotal = Number(row.subtotal)
+  const promoCode = row.promo_code || null
+  const promo = promoCode && PROMO_CODES[promoCode] ? PROMO_CODES[promoCode] : null
+  const discountAmount = Number(row.discount_amount || 0)
+  const taxRate = row.tax_rate !== undefined && row.tax_rate !== null ? Number(row.tax_rate) : 0.05
+  const taxAmount = Number(row.tax_amount || 0)
+
   return {
     id: row.id,
     orderNumber: row.order_number,
@@ -74,7 +89,14 @@ function mapOrder(row) {
     orderType: row.order_type,
     status: row.status,
     itemCount: row.item_count,
-    subtotal: Number(row.subtotal),
+    subtotal,
+    promoCode,
+    promoLabel: promo?.label || null,
+    discountRate: promo?.discountRate || 0,
+    discountAmount,
+    taxableSubtotal: Number(Math.max(0, subtotal - discountAmount).toFixed(2)),
+    taxRate,
+    taxAmount,
     totalAmount: Number(row.total_amount),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -249,14 +271,19 @@ export class SupabaseStore {
     return mapSession(data)
   }
 
-  async _buildCartSummary(sessionId) {
-    const { data, error } = await this.client
-      .from('cart_items')
-      .select(
-        'id, menu_item_id, config_key, selected_options, special_instructions, quantity, menu_items(id, name, description, price, image_key, is_vegetarian, is_available)',
-      )
-      .eq('session_id', sessionId)
-      .order('id', { ascending: true })
+  async _buildCartSummary(sessionId, sessionPromoCode = undefined) {
+    const [{ data, error }, promoCode] = await Promise.all([
+      this.client
+        .from('cart_items')
+        .select(
+          'id, menu_item_id, config_key, selected_options, special_instructions, quantity, menu_items(id, name, description, price, image_key, is_vegetarian, is_available)',
+        )
+        .eq('session_id', sessionId)
+        .order('id', { ascending: true }),
+      sessionPromoCode !== undefined
+        ? Promise.resolve(sessionPromoCode)
+        : this.getSession(sessionId).then((s) => s.promoCode || null),
+    ])
 
     if (error) this._throwDbError(error, 'Failed to load cart.')
 
@@ -293,18 +320,39 @@ export class SupabaseStore {
       })
     }
 
+    const pricing = calculateOrderPricing(subtotal, promoCode)
     return {
       sessionId,
       items,
       itemCount,
-      subtotal,
-      totalAmount: subtotal,
+      ...pricing,
     }
   }
 
   async getCart(sessionId) {
+    const session = await this.getSession(sessionId)
+    return this._buildCartSummary(sessionId, session.promoCode || null)
+  }
+
+  async setCartPromo(sessionId, rawPromoCode) {
     await this.getSession(sessionId)
-    return this._buildCartSummary(sessionId)
+    const promoCode = normalizePromoCode(rawPromoCode)
+    const { error } = await this.client
+      .from('customer_sessions')
+      .update({ promo_code: promoCode, last_active_at: new Date().toISOString() })
+      .eq('id', sessionId)
+    if (error) this._throwDbError(error, 'Failed to apply promo code.')
+    return this._buildCartSummary(sessionId, promoCode)
+  }
+
+  async clearCartPromo(sessionId) {
+    await this.getSession(sessionId)
+    const { error } = await this.client
+      .from('customer_sessions')
+      .update({ promo_code: null, last_active_at: new Date().toISOString() })
+      .eq('id', sessionId)
+    if (error) this._throwDbError(error, 'Failed to remove promo code.')
+    return this._buildCartSummary(sessionId, null)
   }
 
   async addCartItem(sessionId, menuItemId, quantityDelta = 1, customization = {}) {
@@ -558,9 +606,21 @@ export class SupabaseStore {
       this._throwDbError(error, 'Failed to place order.')
     }
 
+    const promoCode = data.promoCode || null
+    const promo = promoCode && PROMO_CODES[promoCode] ? PROMO_CODES[promoCode] : null
+    const subtotal = Number(data.subtotal)
+    const discountAmount = Number(data.discountAmount || 0)
+
     return {
       ...data,
-      subtotal: Number(data.subtotal),
+      subtotal,
+      promoCode,
+      promoLabel: promo?.label || null,
+      discountRate: promo?.discountRate || 0,
+      discountAmount,
+      taxableSubtotal: Number(Math.max(0, subtotal - discountAmount).toFixed(2)),
+      taxRate: data.taxRate !== undefined ? Number(data.taxRate) : 0.05,
+      taxAmount: Number(data.taxAmount || 0),
       totalAmount: Number(data.totalAmount),
       items: (data.items || []).map((item) => ({
         ...item,

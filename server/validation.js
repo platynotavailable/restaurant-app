@@ -10,6 +10,68 @@ export class HttpError extends Error {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export const ALLOWED_ORDER_TYPES = ['Dine-in', 'Takeaway']
 export const ALLOWED_ORDER_STATUSES = ['received', 'preparing', 'ready', 'completed', 'cancelled']
+export const TAX_RATE = 0.05
+export const PROMO_CODES = {
+  HARVEST15: {
+    code: 'HARVEST15',
+    label: 'Seasonal Special (15% off)',
+    discountRate: 0.15,
+  },
+  FORAGE10: {
+    code: 'FORAGE10',
+    label: 'Table Welcome (10% off)',
+    discountRate: 0.1,
+  },
+}
+
+function roundMoney(amount) {
+  return Number(Number(amount || 0).toFixed(2))
+}
+
+export function normalizePromoCode(rawPromoCode) {
+  if (rawPromoCode === undefined || rawPromoCode === null) return null
+  if (typeof rawPromoCode !== 'string') {
+    throw new HttpError(400, 'INVALID_PROMO_CODE', 'promoCode must be a string.')
+  }
+  const code = rawPromoCode.trim().toUpperCase()
+  if (!code) {
+    throw new HttpError(400, 'INVALID_PROMO_CODE', 'Please enter a promo code.')
+  }
+  if (!Object.hasOwn(PROMO_CODES, code)) {
+    throw new HttpError(
+      400,
+      'INVALID_PROMO_CODE',
+      `Promo code "${code}" is not valid. Try HARVEST15 or FORAGE10.`,
+    )
+  }
+  return code
+}
+
+export function calculateOrderPricing(subtotal, rawPromoCode = null) {
+  const cleanSubtotal = roundMoney(Math.max(0, Number(subtotal || 0)))
+  const promoKey =
+    typeof rawPromoCode === 'string' && Object.hasOwn(PROMO_CODES, rawPromoCode.trim().toUpperCase())
+      ? rawPromoCode.trim().toUpperCase()
+      : null
+  const promo = promoKey ? PROMO_CODES[promoKey] : null
+  const discountRate = promo ? promo.discountRate : 0
+  const discountAmount = cleanSubtotal > 0 ? roundMoney(cleanSubtotal * discountRate) : 0
+  const taxableSubtotal = roundMoney(Math.max(0, cleanSubtotal - discountAmount))
+  const taxAmount = taxableSubtotal > 0 ? roundMoney(taxableSubtotal * TAX_RATE) : 0
+  const totalAmount = roundMoney(taxableSubtotal + taxAmount)
+
+  return {
+    subtotal: cleanSubtotal,
+    promoCode: promo ? promo.code : null,
+    promoLabel: promo ? promo.label : null,
+    discountRate,
+    discountAmount,
+    taxableSubtotal,
+    taxRate: TAX_RATE,
+    taxAmount,
+    totalAmount,
+  }
+}
 
 export function isValidUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value.trim())

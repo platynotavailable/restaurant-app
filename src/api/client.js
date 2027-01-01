@@ -1,11 +1,13 @@
 import {
   staticAddCartItem,
+  staticApplyPromoCode,
   staticFetchCart,
   staticFetchMenu,
   staticFetchOrderById,
   staticFetchOrdersBySession,
   staticFetchSession,
   staticPlaceOrder,
+  staticRemovePromoCode,
   staticSaveSession,
   staticUpdateCartItemQuantity,
   staticUpdateCartLineItem,
@@ -79,6 +81,25 @@ export async function fetchSession(sessionId) {
 export async function fetchCart(sessionId) {
   if (IS_STATIC_MODE) return staticFetchCart(sessionId)
   const data = await request('/api/cart', { sessionId })
+  return data.cart
+}
+
+export async function applyPromoCode(sessionId, promoCode) {
+  if (IS_STATIC_MODE) return staticApplyPromoCode(sessionId, promoCode)
+  const data = await request('/api/cart/promo', {
+    method: 'POST',
+    sessionId,
+    body: { promoCode },
+  })
+  return data.cart
+}
+
+export async function removePromoCode(sessionId) {
+  if (IS_STATIC_MODE) return staticRemovePromoCode(sessionId)
+  const data = await request('/api/cart/promo', {
+    method: 'DELETE',
+    sessionId,
+  })
   return data.cart
 }
 

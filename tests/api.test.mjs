@@ -5,9 +5,11 @@ import { MemoryStore } from '../server/stores/memoryStore.js'
 import { SupabaseStore } from '../server/stores/supabaseStore.js'
 import {
   staticAddCartItem,
+  staticApplyPromoCode,
   staticFetchMenu,
   staticFetchOrderById,
   staticPlaceOrder,
+  staticRemovePromoCode,
   staticSaveSession,
   staticUpdateCartLineItem,
 } from '../src/api/staticStore.js'
@@ -177,7 +179,7 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(tooManySides.status, 400)
     assert.equal(tooManySides.data.error.code, 'MAX_SELECTION_EXCEEDED')
 
-    // Quick-add Hummus (₹415) x 2 = ₹830 (auto-defaults required Accompaniment & Dietary groups)
+    // Quick-add Hummus (₹415) x 2 => subtotal ₹830, 5% GST ₹41.50, total ₹871.50
     const add1 = await api('/api/cart/items', {
       method: 'POST',
       headers: sessionHeaders,
@@ -185,10 +187,12 @@ describe('Forage & Leaf Backend API', () => {
     })
     assert.equal(add1.status, 201)
     assert.equal(add1.data.cart.itemCount, 2)
-    assert.equal(add1.data.cart.totalAmount, 830)
+    assert.equal(add1.data.cart.subtotal, 830)
+    assert.equal(add1.data.cart.taxAmount, 41.5)
+    assert.equal(add1.data.cart.totalAmount, 871.5)
     assert.equal(add1.data.cart.items[0].selectedOptions[0].label, 'Pita')
 
-    // Customized Avocado on Toast (₹730 + Goat Cheese ₹155 + Poached Egg ₹30 = ₹915)
+    // Customized Avocado on Toast (₹730 + Goat Cheese ₹155 + Poached Egg ₹30 = ₹915) => subtotal ₹1745
     const addCustom = await api('/api/cart/items', {
       method: 'POST',
       headers: sessionHeaders,
@@ -206,7 +210,9 @@ describe('Forage & Leaf Backend API', () => {
     })
     assert.equal(addCustom.status, 201)
     assert.equal(addCustom.data.cart.itemCount, 3)
-    assert.equal(addCustom.data.cart.totalAmount, 1745)
+    assert.equal(addCustom.data.cart.subtotal, 1745)
+    assert.equal(addCustom.data.cart.taxAmount, 87.25)
+    assert.equal(addCustom.data.cart.totalAmount, 1832.25)
     const customLineItem = addCustom.data.cart.items.find((item) => item.menuItemId === 7)
     assert.ok(customLineItem)
     assert.equal(customLineItem.unitPrice, 915)
@@ -220,7 +226,7 @@ describe('Forage & Leaf Backend API', () => {
     })
     assert.equal(badQty.status, 400)
 
-    // Update Hummus quantity to 1 => total ₹415 + ₹915 = ₹1330
+    // Update Hummus quantity to 1 => subtotal ₹415 + ₹915 = ₹1330
     const updated = await api('/api/cart/items/1', {
       method: 'PATCH',
       headers: sessionHeaders,
@@ -228,7 +234,9 @@ describe('Forage & Leaf Backend API', () => {
     })
     assert.equal(updated.status, 200)
     assert.equal(updated.data.cart.itemCount, 2)
-    assert.equal(updated.data.cart.totalAmount, 1330)
+    assert.equal(updated.data.cart.subtotal, 1330)
+    assert.equal(updated.data.cart.taxAmount, 66.5)
+    assert.equal(updated.data.cart.totalAmount, 1396.5)
 
     // Edit customized line item options & quantity via PUT (add Hash Browns +₹70 => ₹985 x 2 = ₹1970)
     const editedCustom = await api(`/api/cart/line-items/${customLineItem.id}`, {
@@ -248,9 +256,29 @@ describe('Forage & Leaf Backend API', () => {
     })
     assert.equal(editedCustom.status, 200)
     assert.equal(editedCustom.data.cart.itemCount, 3)
-    assert.equal(editedCustom.data.cart.totalAmount, 415 + 1970)
+    assert.equal(editedCustom.data.cart.subtotal, 415 + 1970)
 
-    // Place order and verify customization snapshots
+    // Reject invalid promo code, then apply HARVEST15 (15% off ₹2385 = ₹357.75, taxable ₹2027.25, 5% GST ₹101.36, total ₹2128.61)
+    const badPromo = await api('/api/cart/promo', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { promoCode: 'FAKE99' },
+    })
+    assert.equal(badPromo.status, 400)
+    assert.equal(badPromo.data.error.code, 'INVALID_PROMO_CODE')
+
+    const appliedPromo = await api('/api/cart/promo', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { promoCode: 'harvest15' },
+    })
+    assert.equal(appliedPromo.status, 200)
+    assert.equal(appliedPromo.data.cart.promoCode, 'HARVEST15')
+    assert.equal(appliedPromo.data.cart.discountAmount, 357.75)
+    assert.equal(appliedPromo.data.cart.taxAmount, 101.36)
+    assert.equal(appliedPromo.data.cart.totalAmount, 2128.61)
+
+    // Place order and verify pricing + customization snapshots
     const placed = await api('/api/orders', {
       method: 'POST',
       headers: sessionHeaders,
@@ -261,7 +289,11 @@ describe('Forage & Leaf Backend API', () => {
     assert.match(order.orderNumber, /^FL-\d+$/)
     assert.equal(order.status, 'received')
     assert.equal(order.itemCount, 3)
-    assert.equal(order.totalAmount, 2385)
+    assert.equal(order.subtotal, 2385)
+    assert.equal(order.promoCode, 'HARVEST15')
+    assert.equal(order.discountAmount, 357.75)
+    assert.equal(order.taxAmount, 101.36)
+    assert.equal(order.totalAmount, 2128.61)
     assert.equal(order.items.length, 2)
     assert.equal(order.items[1].unitPrice, 985)
     assert.equal(order.items[1].specialInstructions, 'Well done toast')
@@ -313,7 +345,9 @@ describe('Forage & Leaf Backend API', () => {
         ],
         specialInstructions: 'No pepper',
       })
-      assert.equal(cart.totalAmount, 885)
+      assert.equal(cart.subtotal, 885)
+      assert.equal(cart.taxAmount, 44.25)
+      assert.equal(cart.totalAmount, 929.25)
 
       const edited = await staticUpdateCartLineItem(session.id, cart.items[0].id, {
         quantity: 2,
@@ -325,13 +359,21 @@ describe('Forage & Leaf Backend API', () => {
         ],
         specialInstructions: 'Cut in half',
       })
-      assert.equal(edited.totalAmount, (730 + 155 + 70) * 2)
+      assert.equal(edited.subtotal, (730 + 155 + 70) * 2)
+
+      const withPromo = await staticApplyPromoCode(session.id, 'FORAGE10')
+      assert.equal(withPromo.discountAmount, 191)
+      const clearedPromo = await staticRemovePromoCode(session.id)
+      assert.equal(clearedPromo.promoCode, null)
+      assert.equal(clearedPromo.discountAmount, 0)
 
       const order = await staticPlaceOrder(session.id, {
         customerName: 'Riya',
         orderType: 'Dine-in',
       })
-      assert.equal(order.totalAmount, 1910)
+      assert.equal(order.subtotal, 1910)
+      assert.equal(order.taxAmount, 95.5)
+      assert.equal(order.totalAmount, 2005.5)
       assert.equal(order.items[0].specialInstructions, 'Cut in half')
 
       const loaded = await staticFetchOrderById(session.id, order.id)

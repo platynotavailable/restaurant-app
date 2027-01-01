@@ -4,7 +4,9 @@ import {
   DEFAULT_SUBCATEGORIES,
 } from '../../server/data/defaultMenu.js'
 import {
+  calculateOrderPricing,
   normalizeCustomerName,
+  normalizePromoCode,
   resolveCartCustomization,
   validateOrderType,
   validateQuantity,
@@ -93,12 +95,14 @@ function buildCartSummary(db, sessionId) {
     })
   }
 
+  const session = db.sessions[sessionId]
+  const pricing = calculateOrderPricing(subtotal, session?.promoCode || null)
+
   return {
     sessionId,
     items,
     itemCount,
-    subtotal,
-    totalAmount: subtotal,
+    ...pricing,
   }
 }
 
@@ -150,6 +154,7 @@ export async function staticSaveSession({ sessionId, customerName, orderType }) 
     id,
     customerName: cleanName ?? null,
     orderType: cleanType,
+    promoCode: null,
     createdAt: now,
     updatedAt: now,
     lastActiveAt: now,
@@ -174,6 +179,39 @@ export async function staticFetchCart(sessionId) {
   if (!db.sessions[sessionId]) {
     throw createApiError('Customer session was not found.', 404, 'SESSION_NOT_FOUND')
   }
+  return buildCartSummary(db, sessionId)
+}
+
+export async function staticApplyPromoCode(sessionId, rawPromoCode) {
+  const db = loadDb()
+  const session = db.sessions[sessionId]
+  if (!session) {
+    throw createApiError('Customer session was not found.', 404, 'SESSION_NOT_FOUND')
+  }
+  const promoCode = normalizePromoCode(rawPromoCode)
+  db.sessions[sessionId] = {
+    ...session,
+    promoCode,
+    updatedAt: new Date().toISOString(),
+    lastActiveAt: new Date().toISOString(),
+  }
+  saveDb(db)
+  return buildCartSummary(db, sessionId)
+}
+
+export async function staticRemovePromoCode(sessionId) {
+  const db = loadDb()
+  const session = db.sessions[sessionId]
+  if (!session) {
+    throw createApiError('Customer session was not found.', 404, 'SESSION_NOT_FOUND')
+  }
+  db.sessions[sessionId] = {
+    ...session,
+    promoCode: null,
+    updatedAt: new Date().toISOString(),
+    lastActiveAt: new Date().toISOString(),
+  }
+  saveDb(db)
   return buildCartSummary(db, sessionId)
 }
 
@@ -391,6 +429,7 @@ export async function staticPlaceOrder(sessionId, { customerName, orderType }) {
     ...session,
     customerName: effectiveName,
     orderType: effectiveType,
+    promoCode: null,
     updatedAt: now,
     lastActiveAt: now,
   }
@@ -404,6 +443,13 @@ export async function staticPlaceOrder(sessionId, { customerName, orderType }) {
     status: 'received',
     itemCount: cartSummary.itemCount,
     subtotal: cartSummary.subtotal,
+    promoCode: cartSummary.promoCode,
+    promoLabel: cartSummary.promoLabel,
+    discountRate: cartSummary.discountRate,
+    discountAmount: cartSummary.discountAmount,
+    taxableSubtotal: cartSummary.taxableSubtotal,
+    taxRate: cartSummary.taxRate,
+    taxAmount: cartSummary.taxAmount,
     totalAmount: cartSummary.totalAmount,
     createdAt: now,
     updatedAt: now,

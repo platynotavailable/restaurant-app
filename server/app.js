@@ -227,6 +227,24 @@ export function createApp(store, { databaseMode = 'memory-fallback', supabaseCon
     }),
   )
 
+  app.post(
+    '/api/cart/promo',
+    asyncHandler(async (req, res) => {
+      const sessionId = getSessionIdFromRequest(req)
+      const cart = await store.setCartPromo(sessionId, req.body?.promoCode)
+      res.json({ cart })
+    }),
+  )
+
+  app.delete(
+    '/api/cart/promo',
+    asyncHandler(async (req, res) => {
+      const sessionId = getSessionIdFromRequest(req)
+      const cart = await store.clearCartPromo(sessionId)
+      res.json({ cart })
+    }),
+  )
+
   // Order placement & status tracking
   app.post(
     '/api/orders',

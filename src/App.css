@@ -263,6 +263,37 @@ body{background:var(--surface)}
 .cart-row-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .cart-row-info .stepper{align-self:flex-start}
 .cart-edit-btn{border:1px solid #c0c7cc80;background:white;color:var(--primary);border-radius:999px;padding:7px 14px;font-size:12px;font-weight:600}
+.order-name-field{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+.order-name-field label{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.order-name-field input{width:100%;background:#eeeeed;border:1px solid transparent;border-radius:14px;padding:12px 14px;font:inherit;font-size:15px;color:var(--text);outline:none;transition:border-color .15s,background-color .15s}
+.order-name-field input:focus{border-color:var(--primary);background:white}
+.promo-entry-card,.promo-applied-card{margin-top:18px;padding:14px 16px;background:white;border-radius:16px;border:1px solid #e4e6e8;box-shadow:0 2px 10px #164e6308}
+.promo-input-row{display:flex;gap:8px}
+.promo-input-row input{flex:1;min-width:0;background:#f3f4f3;border:1px solid transparent;border-radius:12px;padding:10px 12px;font:inherit;font-size:14px;color:var(--text);outline:none}
+.promo-input-row input:focus{border-color:var(--primary);background:white}
+.promo-apply-btn{border:0;background:var(--primary);color:white;border-radius:12px;padding:0 18px;font-size:13px;font-weight:600;transition:background-color .15s,opacity .15s}
+.promo-apply-btn:disabled{opacity:.55;cursor:not-allowed}
+.promo-suggestions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+.promo-chip{border:1px solid #c0c7cc80;background:#f9f9f8;color:var(--primary);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:600}
+.promo-chip:hover{background:#e4eef1;border-color:var(--primary)}
+.promo-applied-card{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.promo-applied-left{display:flex;align-items:center;gap:12px;min-width:0}
+.promo-check-badge{width:34px;height:34px;border-radius:50%;background:#e4f4e8;color:var(--green);display:grid;place-items:center;flex-shrink:0}
+.promo-check-badge .material-symbols-outlined{font-size:18px}
+.promo-applied-copy{min-width:0}
+.promo-code-row{display:flex;align-items:center;gap:8px}
+.promo-code-pill{background:#eaf2f4;color:var(--primary);font-size:11px;font-weight:700;letter-spacing:.06em;padding:2px 8px;border-radius:6px}
+.promo-code-row small{font-size:12px;color:var(--muted);font-weight:600}
+.promo-applied-copy p{margin:3px 0 0;font-size:13px;color:var(--muted)}
+.promo-remove-btn{border:0;background:transparent;color:var(--muted);font-size:13px;font-weight:600;padding:4px 6px}
+.promo-remove-btn:hover{color:#8b1e1e}
+.bill-summary-card{margin:16px 0 20px;padding:20px;background:white;border-radius:20px;border:1px solid #e4e6e8;box-shadow:0 6px 24px #164e6310;display:flex;flex-direction:column;gap:12px}
+.bill-row{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:15px;color:var(--muted)}
+.bill-discount{color:var(--green);font-weight:600}
+.bill-divider{height:1px;background:#e2e2e2;margin:2px 0}
+.bill-total-row{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;font-size:20px;color:var(--primary)}
+.bill-total-label{display:flex;flex-direction:column;gap:6px}
+.bill-savings-pill{display:inline-flex;align-items:center;background:#e4f4e8;color:var(--green);font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;width:fit-content}
 .total-row{display:flex;justify-content:space-between;padding:24px 0;font-size:18px}
 .cart-page .continue{margin-top:8px}
 .empty{text-align:center;padding:50px 15px}

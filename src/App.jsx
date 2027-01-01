@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getGroupLimits, matchesMenuSearch } from '../server/validation'
 import {
   addCartItem,
+  applyPromoCode,
   fetchCart,
   fetchMenu,
   fetchOrderById,
   fetchOrdersBySession,
   fetchSession,
   placeOrder,
+  removePromoCode,
   saveSession,
   updateCartLineItem,
   updateCartLineItemQuantity,
@@ -46,6 +48,19 @@ const ORDER_STATUS_LABELS = {
   ready: 'Ready',
   completed: 'Completed',
   cancelled: 'Cancelled',
+}
+
+const EMPTY_CART_TOTALS = {
+  itemCount: 0,
+  subtotal: 0,
+  promoCode: null,
+  promoLabel: null,
+  discountRate: 0,
+  discountAmount: 0,
+  taxableSubtotal: 0,
+  taxRate: 0.05,
+  taxAmount: 0,
+  totalAmount: 0,
 }
 
 const DIETARY_FILTERS = [
@@ -187,7 +202,9 @@ function App() {
   const [search, setSearch] = useState(() => initialUi?.search || '')
 
   const [cartItems, setCartItems] = useState([])
-  const [serverCartTotals, setServerCartTotals] = useState({ itemCount: 0, totalAmount: 0 })
+  const [serverCartTotals, setServerCartTotals] = useState(EMPTY_CART_TOTALS)
+  const [promoInput, setPromoInput] = useState('')
+  const [promoBusy, setPromoBusy] = useState(false)
   const [selectedDish, setSelectedDish] = useState(null)
   const [detailClosing, setDetailClosing] = useState(false)
   const [editingCartItemId, setEditingCartItemId] = useState(null)
@@ -303,6 +320,14 @@ function App() {
     setCartItems(cartSummary?.items || [])
     setServerCartTotals({
       itemCount: cartSummary?.itemCount || 0,
+      subtotal: cartSummary?.subtotal || 0,
+      promoCode: cartSummary?.promoCode || null,
+      promoLabel: cartSummary?.promoLabel || null,
+      discountRate: cartSummary?.discountRate || 0,
+      discountAmount: cartSummary?.discountAmount || 0,
+      taxableSubtotal: cartSummary?.taxableSubtotal || 0,
+      taxRate: cartSummary?.taxRate ?? 0.05,
+      taxAmount: cartSummary?.taxAmount || 0,
       totalAmount: cartSummary?.totalAmount || 0,
     })
   }, [])
@@ -726,6 +751,39 @@ function App() {
     })
   }
 
+  async function handleApplyPromo(codeOverride) {
+    const code = (typeof codeOverride === 'string' ? codeOverride : promoInput).trim()
+    if (!code || promoBusy) return
+    setPromoBusy(true)
+    setActionError('')
+    try {
+      const sid = await ensureSession()
+      const cartSummary = await applyPromoCode(sid, code)
+      applyCartSummary(cartSummary)
+      setPromoInput('')
+      showCartFeedback(`Promo ${cartSummary.promoCode} applied`)
+    } catch (err) {
+      setActionError(err.message || 'Could not apply promo code.')
+    } finally {
+      setPromoBusy(false)
+    }
+  }
+
+  async function handleRemovePromo() {
+    if (promoBusy) return
+    setPromoBusy(true)
+    setActionError('')
+    try {
+      const sid = await ensureSession()
+      const cartSummary = await removePromoCode(sid)
+      applyCartSummary(cartSummary)
+    } catch (err) {
+      setActionError(err.message || 'Could not remove promo code.')
+    } finally {
+      setPromoBusy(false)
+    }
+  }
+
   async function handlePlaceOrder() {
     if (placingOrder || count === 0) return
     setPlacingOrder(true)
@@ -739,7 +797,8 @@ function App() {
       setActiveOrder(order)
       localStorage.setItem(ORDER_STORAGE_KEY, order.id)
       setCartItems([])
-      setServerCartTotals({ itemCount: 0, totalAmount: 0 })
+      setServerCartTotals(EMPTY_CART_TOTALS)
+      setPromoInput('')
       setScreen('status')
     } catch (err) {
       setActionError(err.message || 'Could not place your order. Please try again.')
@@ -1219,7 +1278,7 @@ function App() {
             <button className="back" onClick={() => setScreen('menu')}>
               ‹
             </button>
-            <h1>Your Cart</h1>
+            <h1>Your Order</h1>
           </div>
         </header>
         <main className="cart-page">
@@ -1233,6 +1292,18 @@ function App() {
             </div>
           ) : (
             <>
+              <div className="order-name-field">
+                <label htmlFor="order-summary-name">Order Name</label>
+                <input
+                  id="order-summary-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="What's your name for the order?"
+                  maxLength={80}
+                />
+              </div>
+
               {cartItems.map((item) => {
                 const dishImage = resolveDishImage(item)
                 const optionsSummary = (item.selectedOptions || []).map((o) => o.label).join(' · ')
@@ -1269,12 +1340,114 @@ function App() {
                   </div>
                 )
               })}
-              <div className="total-row">
-                <span>Total</span>
-                <strong>{formatInr(total)}</strong>
-              </div>
+
+              {serverCartTotals.promoCode ? (
+                <div className="promo-applied-card">
+                  <div className="promo-applied-left">
+                    <div className="promo-check-badge">
+                      <span className="material-symbols-outlined">check_circle</span>
+                    </div>
+                    <div className="promo-applied-copy">
+                      <div className="promo-code-row">
+                        <span className="promo-code-pill">{serverCartTotals.promoCode}</span>
+                        <small>Applied</small>
+                      </div>
+                      <p>{serverCartTotals.promoLabel}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="promo-remove-btn"
+                    onClick={handleRemovePromo}
+                    disabled={promoBusy}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <div className="promo-entry-card">
+                  <form
+                    className="promo-input-row"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      handleApplyPromo()
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={promoInput}
+                      onChange={(e) => setPromoInput(e.target.value)}
+                      placeholder="Promo code (e.g. HARVEST15)"
+                      aria-label="Promo code"
+                      maxLength={24}
+                    />
+                    <button
+                      type="submit"
+                      className="promo-apply-btn"
+                      disabled={!promoInput.trim() || promoBusy}
+                    >
+                      {promoBusy ? 'Applying...' : 'Apply'}
+                    </button>
+                  </form>
+                  <div className="promo-suggestions">
+                    <span>Available:</span>
+                    <button
+                      type="button"
+                      className="promo-chip"
+                      onClick={() => handleApplyPromo('HARVEST15')}
+                      disabled={promoBusy}
+                    >
+                      HARVEST15 (15% off)
+                    </button>
+                    <button
+                      type="button"
+                      className="promo-chip"
+                      onClick={() => handleApplyPromo('FORAGE10')}
+                      disabled={promoBusy}
+                    >
+                      FORAGE10 (10% off)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <section className="bill-summary-card" aria-label="Order price breakdown">
+                <div className="bill-row">
+                  <span>Subtotal</span>
+                  <span>{formatInr(serverCartTotals.subtotal)}</span>
+                </div>
+                {serverCartTotals.discountAmount > 0 && (
+                  <div className="bill-row bill-discount">
+                    <span>
+                      Promo Discount ({serverCartTotals.promoCode} ·{' '}
+                      {Math.round((serverCartTotals.discountRate || 0) * 100)}%)
+                    </span>
+                    <span>−{formatInr(serverCartTotals.discountAmount)}</span>
+                  </div>
+                )}
+                <div className="bill-row">
+                  <span>GST ({Math.round((serverCartTotals.taxRate ?? 0.05) * 100)}%)</span>
+                  <span>{formatInr(serverCartTotals.taxAmount)}</span>
+                </div>
+                <div className="bill-divider" />
+                <div className="bill-total-row">
+                  <div className="bill-total-label">
+                    <strong>Total</strong>
+                    {serverCartTotals.discountAmount > 0 && (
+                      <span className="bill-savings-pill">
+                        You saved {formatInr(serverCartTotals.discountAmount)}
+                      </span>
+                    )}
+                  </div>
+                  <strong>{formatInr(total)}</strong>
+                </div>
+              </section>
+
               <button className="continue" onClick={handlePlaceOrder} disabled={placingOrder}>
-                {placingOrder ? 'Placing order...' : `Place order · ${formatInr(total)}`}
+                <span>
+                  {placingOrder ? 'Placing order...' : `Place Order · ${formatInr(total)}`}
+                </span>
+                <span>→</span>
               </button>
             </>
           )}
