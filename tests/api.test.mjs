@@ -366,6 +366,47 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(cancelFullRes.data.order.status, 'cancelled')
     assert.equal(cancelFullRes.data.refundCalculation.refundTotal, 619.5)
     assert.ok(cancelFullRes.data.cancelledItems.every((i) => i.itemStatus === 'cancelled'))
+
+    // Scenario B: Partial cancellation when 1 item is preparing and 1 item is still queued
+    await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { menuItemId: 1, quantity: 1 }, // Hummus ₹415
+    })
+    await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { menuItemId: 3, quantity: 1 }, // Truffle Fries ₹590
+    })
+    const multiOrderRes = await api('/api/orders', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { customerName: 'Maya', orderType: 'Dine-in' },
+    })
+    const multiOrder = multiOrderRes.data.order
+    assert.equal(multiOrder.items.length, 2)
+    assert.equal(multiOrder.subtotal, 1005)
+    assert.equal(multiOrder.totalAmount, 1055.25)
+
+    // Kitchen starts preparing first item only
+    await api(`/api/orders/${multiOrder.id}/kitchen`, {
+      method: 'PATCH',
+      body: { action: 'start_item', itemId: multiOrder.items[0].id },
+    })
+    const cancelPartialRes = await api(`/api/orders/${multiOrder.id}/cancel`, {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {},
+    })
+    assert.equal(cancelPartialRes.status, 200)
+    assert.equal(cancelPartialRes.data.outcome, 'partial')
+    assert.equal(cancelPartialRes.data.cancelledItems.length, 1)
+    assert.equal(cancelPartialRes.data.keptItems.length, 1)
+    assert.equal(cancelPartialRes.data.order.status, 'preparing')
+    assert.equal(cancelPartialRes.data.order.subtotal, 415)
+    assert.equal(cancelPartialRes.data.order.taxAmount, 20.75)
+    assert.equal(cancelPartialRes.data.order.totalAmount, 435.75)
+    assert.equal(cancelPartialRes.data.refundCalculation.refundTotal, 619.5)
   })
 
   it('supports static fallback mode using localStorage for GitHub Pages hosting', async () => {

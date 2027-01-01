@@ -8,6 +8,7 @@ import {
   HttpError,
   calculateOrderPricing,
   computeEstimatedPrepMinutes,
+  evaluatePartialOrFullCancellation,
   matchesMenuSearch,
   normalizePromoCode,
   resolveCartCustomization,
@@ -571,36 +572,36 @@ export class MemoryStore {
     }
 
     const now = new Date().toISOString()
-    const previousSubtotal = order.subtotal
-    const previousDiscount = order.discountAmount || 0
-    const previousTax = order.taxAmount || 0
-    const previousTotal = order.totalAmount
-
-    order.status = 'cancelled'
-    order.cancelledAt = now
-    order.cancellationOutcome = 'full'
-    order.refundAmount = previousTotal
-    order.updatedAt = now
-    for (const item of order.items) {
-      item.itemStatus = 'cancelled'
+    const evaluation = evaluatePartialOrFullCancellation(order, now)
+    if (!evaluation) {
+      throw new HttpError(
+        409,
+        'CANCELLATION_UNAVAILABLE',
+        'All remaining items on this order are already in preparation.',
+      )
     }
 
-    const cancelledItems = order.items.map((i) => structuredClone(i))
+    const cancelledIdSet = new Set(evaluation.cancelledItemIds)
+    for (const item of order.items) {
+      if (cancelledIdSet.has(item.id)) {
+        item.itemStatus = 'cancelled'
+      }
+    }
+    Object.assign(order, evaluation.orderPatch)
+
+    const cancelledItems = order.items
+      .filter((i) => cancelledIdSet.has(i.id))
+      .map((i) => structuredClone(i))
+    const keptItems = order.items
+      .filter((i) => i.itemStatus !== 'cancelled')
+      .map((i) => structuredClone(i))
+
     return {
-      outcome: 'full',
+      outcome: evaluation.outcome,
       order: structuredClone(order),
       cancelledItems,
-      keptItems: [],
-      refundCalculation: {
-        status: 'calculated',
-        note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
-        originalTotal: previousTotal,
-        cancelledSubtotal: previousSubtotal,
-        discountAdjustment: previousDiscount,
-        taxRefunded: previousTax,
-        refundTotal: previousTotal,
-        updatedTotal: 0,
-      },
+      keptItems,
+      refundCalculation: evaluation.refundCalculation,
     }
   }
 }

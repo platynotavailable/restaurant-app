@@ -4,6 +4,7 @@ import {
   PROMO_CODES,
   calculateOrderPricing,
   computeEstimatedPrepMinutes,
+  evaluatePartialOrFullCancellation,
   matchesMenuSearch,
   normalizePromoCode,
   resolveCartCustomization,
@@ -805,46 +806,54 @@ export class SupabaseStore {
     }
 
     const now = new Date().toISOString()
-    const previousSubtotal = existing.subtotal
-    const previousDiscount = existing.discountAmount || 0
-    const previousTax = existing.taxAmount || 0
-    const previousTotal = existing.totalAmount
+    const evaluation = evaluatePartialOrFullCancellation(existing, now)
+    if (!evaluation) {
+      throw new HttpError(
+        409,
+        'CANCELLATION_UNAVAILABLE',
+        'All remaining items on this order are already in preparation.',
+      )
+    }
 
     const { error: itemErr } = await this.client
       .from('order_items')
       .update({ item_status: 'cancelled' })
       .eq('order_id', orderId)
-    if (itemErr) this._throwDbError(itemErr, 'Failed to cancel order items.')
+      .in('id', evaluation.cancelledItemIds)
+    if (itemErr) this._throwDbError(itemErr, 'Failed to cancel eligible order items.')
+
+    const patch = {
+      status: evaluation.orderPatch.status,
+      cancellation_outcome: evaluation.orderPatch.cancellationOutcome,
+      refund_amount: evaluation.orderPatch.refundAmount,
+    }
+    if (evaluation.orderPatch.cancelledAt) patch.cancelled_at = evaluation.orderPatch.cancelledAt
+    if (evaluation.orderPatch.preparingAt) patch.preparing_at = evaluation.orderPatch.preparingAt
+    if (evaluation.orderPatch.itemCount !== undefined) {
+      patch.item_count = evaluation.orderPatch.itemCount
+      patch.subtotal = evaluation.orderPatch.subtotal
+      patch.discount_amount = evaluation.orderPatch.discountAmount
+      patch.tax_amount = evaluation.orderPatch.taxAmount
+      patch.total_amount = evaluation.orderPatch.totalAmount
+      patch.estimated_prep_minutes = evaluation.orderPatch.estimatedPrepMinutes
+    }
 
     const { data, error } = await this.client
       .from('orders')
-      .update({
-        status: 'cancelled',
-        cancelled_at: now,
-        cancellation_outcome: 'full',
-        refund_amount: previousTotal,
-      })
+      .update(patch)
       .eq('id', orderId)
       .select('*, order_items(*)')
       .single()
-    if (error) this._throwDbError(error, 'Failed to cancel order.')
+    if (error) this._throwDbError(error, 'Failed to update cancelled order.')
 
     const updatedOrder = mapOrder(data)
+    const cancelledIdSet = new Set(evaluation.cancelledItemIds)
     return {
-      outcome: 'full',
+      outcome: evaluation.outcome,
       order: updatedOrder,
-      cancelledItems: updatedOrder.items,
-      keptItems: [],
-      refundCalculation: {
-        status: 'calculated',
-        note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
-        originalTotal: previousTotal,
-        cancelledSubtotal: previousSubtotal,
-        discountAdjustment: previousDiscount,
-        taxRefunded: previousTax,
-        refundTotal: previousTotal,
-        updatedTotal: 0,
-      },
+      cancelledItems: updatedOrder.items.filter((i) => cancelledIdSet.has(i.id)),
+      keptItems: updatedOrder.items.filter((i) => i.itemStatus !== 'cancelled'),
+      refundCalculation: evaluation.refundCalculation,
     }
   }
 }

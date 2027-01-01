@@ -20,6 +20,90 @@ export function computeEstimatedPrepMinutes(items = [], kitchenDelay = false) {
   const base = Math.min(24, Math.max(12, 10 + activeCount * 2))
   return kitchenDelay ? base + 6 : base
 }
+
+/**
+ * Evaluates full vs partial cancellation cleanly from current order item statuses.
+ * Returns null if all active items are already preparing/ready (handled by Scenario C).
+ */
+export function evaluatePartialOrFullCancellation(order, now = new Date().toISOString()) {
+  const items = Array.isArray(order?.items) ? order.items : []
+  const activeItems = items.filter((i) => i.itemStatus !== 'cancelled')
+  const queuedItems = activeItems.filter((i) => (i.itemStatus || 'queued') === 'queued')
+  const preparingItems = activeItems.filter(
+    (i) => i.itemStatus === 'preparing' || i.itemStatus === 'ready',
+  )
+
+  const previousSubtotal = roundMoney(order.subtotal)
+  const previousDiscount = roundMoney(order.discountAmount || 0)
+  const previousTax = roundMoney(order.taxAmount || 0)
+  const previousTotal = roundMoney(order.totalAmount)
+
+  if (queuedItems.length > 0 && preparingItems.length === 0) {
+    return {
+      outcome: 'full',
+      cancelledItemIds: queuedItems.map((i) => i.id),
+      orderPatch: {
+        status: 'cancelled',
+        cancelledAt: now,
+        cancellationOutcome: 'full',
+        refundAmount: roundMoney((order.refundAmount || 0) + previousTotal),
+        updatedAt: now,
+      },
+      refundCalculation: {
+        status: 'calculated',
+        note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
+        originalTotal: previousTotal,
+        cancelledSubtotal: previousSubtotal,
+        discountAdjustment: previousDiscount,
+        taxRefunded: previousTax,
+        refundTotal: previousTotal,
+        updatedTotal: 0,
+      },
+    }
+  }
+
+  if (queuedItems.length > 0 && preparingItems.length > 0) {
+    const remainingSubtotal = roundMoney(
+      preparingItems.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0),
+    )
+    const remainingCount = preparingItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0)
+    const nextPricing = calculateOrderPricing(remainingSubtotal, order.promoCode || null)
+    const refundDelta = roundMoney(Math.max(0, previousTotal - nextPricing.totalAmount))
+
+    return {
+      outcome: 'partial',
+      cancelledItemIds: queuedItems.map((i) => i.id),
+      orderPatch: {
+        status: 'preparing',
+        itemCount: remainingCount,
+        subtotal: nextPricing.subtotal,
+        discountAmount: nextPricing.discountAmount,
+        taxableSubtotal: nextPricing.taxableSubtotal,
+        taxAmount: nextPricing.taxAmount,
+        totalAmount: nextPricing.totalAmount,
+        estimatedPrepMinutes: computeEstimatedPrepMinutes(preparingItems, Boolean(order.kitchenDelay)),
+        cancellationOutcome: 'partial',
+        refundAmount: roundMoney((order.refundAmount || 0) + refundDelta),
+        preparingAt: order.preparingAt || now,
+        updatedAt: now,
+      },
+      refundCalculation: {
+        status: 'calculated',
+        note: 'Calculated refund for cancelled items after recalculating promo discount and 5% GST on remaining items (settle with restaurant staff / original payment method).',
+        originalTotal: previousTotal,
+        cancelledSubtotal: roundMoney(
+          queuedItems.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0),
+        ),
+        discountAdjustment: roundMoney(Math.max(0, previousDiscount - nextPricing.discountAmount)),
+        taxRefunded: roundMoney(Math.max(0, previousTax - nextPricing.taxAmount)),
+        refundTotal: refundDelta,
+        updatedTotal: nextPricing.totalAmount,
+      },
+    }
+  }
+
+  return null
+}
 export const PROMO_CODES = {
   HARVEST15: {
     code: 'HARVEST15',

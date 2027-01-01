@@ -1763,8 +1763,19 @@ function App() {
                     <span>GST (5%)</span>
                     <span>{formatInr(activeOrder.taxAmount || 0)}</span>
                   </div>
+                  {activeOrder.cancellationOutcome === 'partial' &&
+                    Number(activeOrder.refundAmount || 0) > 0 && (
+                      <div className="bill-discount">
+                        <span>Calculated Refund (Cancelled Items)</span>
+                        <span>{formatInr(activeOrder.refundAmount)}</span>
+                      </div>
+                    )}
                   <div className="tracking-mini-final">
-                    <strong>Total Paid / Payable</strong>
+                    <strong>
+                      {activeOrder.cancellationOutcome === 'partial'
+                        ? 'Updated Order Total'
+                        : 'Total Paid / Payable'}
+                    </strong>
                     <strong>{formatInr(activeOrder.totalAmount)}</strong>
                   </div>
                 </div>
@@ -2001,6 +2012,64 @@ function App() {
                       onClick={() => setCancelSheet(null)}
                     >
                       View Cancellation Summary
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {cancelSheet.step === 'result' && cancelSheet.outcome === 'partial' && (
+                <>
+                  <div className="cancel-sheet-icon warn">
+                    <span className="material-symbols-outlined">info</span>
+                  </div>
+                  <h3>Partial Cancellation Update</h3>
+                  <p className="cancel-sheet-sub">
+                    Some items were already being prepared by the kitchen and could not be
+                    cancelled. Eligible items were cancelled and your order total has been updated.
+                  </p>
+                  <div className="cancel-sheet-items">
+                    {(cancelSheet.result?.cancelledItems || []).map((item) => (
+                      <div className="cancel-sheet-item-row cancelled" key={`c-${item.id}`}>
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className="item-status-pill ready">Cancelled</span>
+                      </div>
+                    ))}
+                    {(cancelSheet.result?.keptItems || []).map((item) => (
+                      <div className="cancel-sheet-item-row" key={`k-${item.id}`}>
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className="item-status-pill preparing">Preparing · Cannot Cancel</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="cancel-refund-box">
+                    <div className="cancel-refund-row">
+                      <span>Original Total</span>
+                      <span>{formatInr(cancelSheet.result?.refundCalculation?.originalTotal)}</span>
+                    </div>
+                    <div className="cancel-refund-row bill-discount">
+                      <span>Calculated Refund</span>
+                      <span>
+                        −{formatInr(cancelSheet.result?.refundCalculation?.refundTotal ?? 0)}
+                      </span>
+                    </div>
+                    <div className="cancel-refund-row">
+                      <strong>Updated Total (incl. GST)</strong>
+                      <strong>{formatInr(cancelSheet.result?.refundCalculation?.updatedTotal)}</strong>
+                    </div>
+                    <small>{cancelSheet.result?.refundCalculation?.note}</small>
+                  </div>
+                  <div className="cancel-sheet-actions">
+                    <button
+                      type="button"
+                      className="continue"
+                      onClick={() => setCancelSheet(null)}
+                    >
+                      <span>Continue with Remaining Order</span>
+                      <span>→</span>
                     </button>
                   </div>
                 </>
