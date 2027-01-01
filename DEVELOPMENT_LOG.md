@@ -316,7 +316,22 @@ restaurant-app/
   - `oxlint`: **0 warnings, 0 errors** across 14 files.
   - `vite build`: Succeeded cleanly (`76 modules transformed` in `702ms`).
   - Live E2E Browser Verification (`http://localhost:3194` on desktop `1440×900` & mobile `390×844`): Verified Subtotal/Promo/GST breakdown (`HARVEST15` `₹896.96`), `Place Order` → Tracking, Full Cancellation + reload persistence (`Order FL-1001`), Partial Cancellation (`Order FL-1002` recalculated from `₹1055.25` to `₹435.75`, refund `₹619.50`), Cancellation Unavailable → `Back to Order Tracking`, `Ready for Table` confirmation & disabled cancellation, and mobile `390×844` layout with `0` horizontal overflow, `0` console errors, and `0` failed requests across 50 network calls.
-- **Status:** Completed locally on branch `feature/order-tracking-cancellation` (not pushed to GitHub; `main` untouched at `6027ea7`).
+- **Status:** Completed and merged into `main` (`dbfb431`, live deployed to GitHub Pages in Actions run `53117218357`).
+
+---
+
+### Stage 9 — Main Branch Merge Verification & Customer Tracking UI Cleanup
+- **Date:** `2027-01-01`
+- **What Was Done:**
+  - Verified pre-merge checks on `feature/order-tracking-cancellation` (`5/5` tests passing, `0` oxlint warnings/errors, Vite build, zero secrets), merged into `main` via `--no-ff` merge commit (`dbfb431`), pushed `main` to GitHub (`origin/main`), and verified GitHub Actions (`53117218357`) + live GitHub Pages deployment (`https://platynotavailable.github.io/restaurant-app/`) end-to-end (`0` console errors, `0` failed requests across 50 calls).
+  - Removed the customer-facing `Kitchen Status Controls (Live Demo)` `<details>` drawer from the `Tracking` screen (`src/App.jsx`, `src/App.css`) per client review while preserving the `PATCH /api/orders/:orderId/kitchen` and `PATCH /api/orders/:orderId/status` backend APIs.
+- **Files Affected:** `src/App.jsx`, `src/App.css`, `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Keep the customer-facing Tracking page clean and free of internal demo triggers while preserving kitchen API endpoints for authorized server/staff workflows.
+- **Tests & Verification:**
+  - `agy-node.cmd --test tests\api.test.mjs`: **5/5 passing** (`0` failed, `0` skipped).
+  - `oxlint`: **0 warnings, 0 errors** across 14 files.
+  - `vite build`: Succeeded cleanly (`76 modules transformed`).
+- **Status:** Completed locally on `main` (ready to push to GitHub / redeploy Pages upon approval).
 
 ---
 
@@ -439,9 +454,9 @@ restaurant-app/
 
 ## 11. Current Project Status
 
-- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` untouched at `6027ea7`; `feature/order-tracking-cancellation` contains Stages 5–8 across clean incremental commits awaiting push/merge approval).
-- **Static Live Preview:** Active at `https://platynotavailable.github.io/restaurant-app/` via GitHub Actions (`Deploy to GitHub Pages`, currently serving `main` at `6027ea7`).
-- **Backend / Database Readiness:** Code and SQL migrations/seeds (`supabase/schema.sql`) are complete and verified against `MemoryStore` and `staticStore`; `.env` is intentionally unconfigured locally (`memory-fallback` mode).
+- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` remote at `dbfb431`; Stage 9 customer UI cleanup + log update committed/ready locally on `main` awaiting push approval; `feature/order-tracking-cancellation` retained at `a5995a1`).
+- **Static Live Preview:** Active at `https://platynotavailable.github.io/restaurant-app/` via GitHub Actions (`Deploy to GitHub Pages`, Actions run `53117218357`).
+- **Backend / Database Readiness:** Code and SQL migrations/seeds (`supabase/schema.sql`) are complete and verified against `MemoryStore` and `staticStore`; live Supabase migration & hosted Express deployment are pending production credentials (`.env` intentionally unconfigured locally).
 
 ---
 

@@ -1933,44 +1933,6 @@ function App() {
                   {orderStatus === 'cancelled' ? 'Browse Menu Again' : 'Browse Menu'}
                 </button>
               </div>
-
-              <details className="kitchen-demo-drawer">
-                <summary>Kitchen Status Controls (Live Demo)</summary>
-                <div className="kitchen-demo-buttons">
-                  <button
-                    type="button"
-                    className="subchip"
-                    onClick={() => handleKitchenAction('start_item')}
-                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
-                  >
-                    Start Prep on Next Item
-                  </button>
-                  <button
-                    type="button"
-                    className="subchip"
-                    onClick={() => handleKitchenAction('start_all')}
-                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
-                  >
-                    Start Prep on All Items
-                  </button>
-                  <button
-                    type="button"
-                    className="subchip"
-                    onClick={() => handleKitchenAction('toggle_delay')}
-                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
-                  >
-                    {activeOrder.kitchenDelay ? 'Clear Extended Prep Notice' : 'Trigger Extended Prep Notice'}
-                  </button>
-                  <button
-                    type="button"
-                    className="subchip"
-                    onClick={() => handleKitchenAction('mark_ready')}
-                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
-                  >
-                    Mark Ready for Table
-                  </button>
-                </div>
-              </details>
             </div>
           )}
         </main>
