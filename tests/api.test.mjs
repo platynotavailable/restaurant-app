@@ -6,12 +6,14 @@ import { SupabaseStore } from '../server/stores/supabaseStore.js'
 import {
   staticAddCartItem,
   staticApplyPromoCode,
+  staticCancelOrder,
   staticFetchMenu,
   staticFetchOrderById,
   staticPlaceOrder,
   staticRemovePromoCode,
   staticSaveSession,
   staticUpdateCartLineItem,
+  staticUpdateOrderKitchen,
 } from '../src/api/staticStore.js'
 
 let server
@@ -493,6 +495,27 @@ describe('Forage & Leaf Backend API', () => {
 
       const loaded = await staticFetchOrderById(session.id, order.id)
       assert.equal(loaded.orderNumber, order.orderNumber)
+
+      // Static mode partial -> unavailable -> ready verification
+      await staticAddCartItem(session.id, 1, 1)
+      await staticAddCartItem(session.id, 3, 1)
+      const staticMulti = await staticPlaceOrder(session.id, {
+        customerName: 'Riya',
+        orderType: 'Dine-in',
+      })
+      await staticUpdateOrderKitchen(staticMulti.id, {
+        action: 'start_item',
+        itemId: staticMulti.items[0].id,
+      })
+      const staticPartial = await staticCancelOrder(session.id, staticMulti.id)
+      assert.equal(staticPartial.outcome, 'partial')
+      assert.equal(staticPartial.order.totalAmount, 435.75)
+
+      const staticUnavail = await staticCancelOrder(session.id, staticMulti.id)
+      assert.equal(staticUnavail.outcome, 'unavailable')
+
+      const staticReady = await staticUpdateOrderKitchen(staticMulti.id, { action: 'mark_ready' })
+      assert.equal(staticReady.status, 'ready')
     } finally {
       delete globalThis.localStorage
     }

@@ -270,7 +270,38 @@ restaurant-app/
   - `oxlint`: **0 warnings, 0 errors** across 14 files.
   - `vite build`: Succeeded cleanly (`76 modules transformed` in `426ms`; `index-DWeG-SII.css`, `index-CJKXkybQ.js`).
   - Live browser E2E verification (`http://localhost:3195` on desktop `1440×900` and mobile `390×844`): Verified Welcome → Order → all 4 category pills + 3 Mains subcategories → `Vegan` + `"avocado "` combined search → Menu scroll restoration (`scrollY = 1542.4` preserved on Back) → *Avocado on Toast* customization & quantity stepper (`₹915` → `₹1830` ×2) → `Added Avocado on Toast to order` toast & live cart badge → `"You May Also Like"` detail navigation → `Your Cart` reload persistence (`page.reload()` stayed on Cart with `₹1830`) → Mobile 1-column layout, mobile search, and `0` horizontal overflow with `0` console errors and `0` failed requests across 50 network calls.
-- **Status:** Completed locally (not pushed to GitHub; awaiting review/approval).
+- **Status:** Completed locally (`483950c` on `feature/order-tracking-cancellation`).
+
+---
+
+### Stage 8 — Order Summary Pricing, Live Tracking, Cancellation Flows & Ready for Table
+- **Date:** `2027-01-01`
+- **Branch:** `feature/order-tracking-cancellation` (with `main` preserved untouched at `6027ea7` and pre-branch backup at `E:\Projects\RestaurantApp\restaurant-app-backup-pre-order-tracking`)
+- **What Was Done:**
+  - **1. Order Summary Pricing Breakdown (`67fa301`):**
+    - Added centralized promo validation & 5% GST tax calculations (`TAX_RATE = 0.05`, `PROMO_CODES`: `HARVEST15` 15% off, `FORAGE10` 10% off) in `server/validation.js` (`normalizePromoCode`, `calculateOrderPricing`).
+    - Added `POST /api/cart/promo` and `DELETE /api/cart/promo` endpoints across `MemoryStore`, `SupabaseStore`, `server/app.js`, `src/api/client.js`, and `src/api/staticStore.js`, plus additive columns on `customer_sessions` / `orders` and updated `place_order_from_cart` RPC in `supabase/schema.sql`.
+    - Upgraded `Your Order` (`cart`) screen in `src/App.jsx` & `src/App.css` with editable Order Name, Promo code apply/remove cards, `Subtotal`, `Promo Discount`, `GST (5%)`, `Total`, and savings badge.
+  - **2. Live Order Tracking (`776f56a`):**
+    - Extended order & order-item models with `itemStatus` (`queued`, `preparing`, `ready`, `cancelled`), `tableNumber`, `estimatedPrepMinutes`, `kitchenDelay`, `serverNotified`, and stage timestamps (`receivedAt`, `preparingAt`, `readyAt`, `cancelledAt`) plus `PATCH /api/orders/:orderId/kitchen` across all stores.
+    - Upgraded `Tracking` (`status`) view in `src/App.jsx` with chef preparation visual, dynamic ETA, 3-step vertical progress tracker (`Order Received` → `Preparing` → `Ready for Table`), optional Extended Prep notice, itemized kitchen status badges, `Contact Server`, and collapsible `Kitchen Status Controls (Live Demo)`.
+  - **3. Order Cancellation — Full Cancellation (`7f5435b`):**
+    - Added `POST /api/orders/:orderId/cancel` and interactive confirmation modal → `"Requesting cancellation..."` state → `Order Cancelled` summary & calculated refund breakdown (explicitly labeled as calculated refund summary pending staff settlement, with no payment gateway execution claims).
+  - **4. Partial Cancellation (`dc3c3f7`):**
+    - Added shared `evaluatePartialOrFullCancellation()` helper in `server/validation.js` to cancel remaining `queued` items while keeping `preparing` items, recalculating remaining `subtotal`, `discountAmount`, `taxAmount`, `totalAmount`, and accumulated `refundAmount` across `MemoryStore`, `SupabaseStore`, and `staticStore.js`.
+    - Added `Partial Cancellation Update` modal showing cancelled vs. preparing items, original total, calculated refund, and updated remaining total.
+  - **5. Cancellation Unavailable (`5079c61`):**
+    - Handled Scenario C cleanly when all active items are already in preparation (`outcome: 'unavailable'`), displaying `Cancellation Unavailable`, in-preparation item badges, optional server-assistance action, and `Back to Order Tracking`.
+  - **6. Ready for Table Functionality (`e2c6403`):**
+    - Added prominent `READY FOR TABLE` confirmation banner displaying Order number, table/counter assignment, `Confirm Received at Table` completion button, toast alert on 5s poll transition, and cancellation lock (`409 CANCELLATION_UNAVAILABLE` on backend + hidden `Cancel Order` button on frontend).
+- **Files Affected:** `server/validation.js`, `server/app.js`, `server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `supabase/schema.sql`, `src/api/client.js`, `src/api/staticStore.js`, `src/App.jsx`, `src/App.css`, `tests/api.test.mjs`, `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Deliver a complete, synchronized restaurant ordering lifecycle covering promo/GST checkout math, live kitchen tracking, realistic item-level cancellation outcomes, and Ready for Table notifications while preserving Forage & Leaf styling.
+- **Tests & Verification:**
+  - `agy-node.cmd --test tests\api.test.mjs`: **5/5 passing** (`0` failed, `0` skipped), covering promo codes, 5% GST, kitchen progression, Scenario A full cancel, Scenario B partial cancel recalculation, Scenario C unavailable cancel, `Ready for Table` `409` cancellation lock, and `staticStore` parity.
+  - `oxlint`: **0 warnings, 0 errors** across 14 files.
+  - `vite build`: Succeeded cleanly (`76 modules transformed` in `702ms`).
+  - Live E2E Browser Verification (`http://localhost:3194` on desktop `1440×900` & mobile `390×844`): Verified Subtotal/Promo/GST breakdown (`HARVEST15` `₹896.96`), `Place Order` → Tracking, Full Cancellation + reload persistence (`Order FL-1001`), Partial Cancellation (`Order FL-1002` recalculated from `₹1055.25` to `₹435.75`, refund `₹619.50`), Cancellation Unavailable → `Back to Order Tracking`, `Ready for Table` confirmation & disabled cancellation, and mobile `390×844` layout with `0` horizontal overflow, `0` console errors, and `0` failed requests across 50 network calls.
+- **Status:** Completed locally on branch `feature/order-tracking-cancellation` (not pushed to GitHub; `main` untouched at `6027ea7`).
 
 ---
 
@@ -285,7 +316,38 @@ restaurant-app/
 - **Files Affected:** `DEVELOPMENT_LOG.md`.
 - **Why Necessary:** Provide transparent, management-ready engineering documentation detailing AI usage, development tools, dependencies, workflow methods, and prompt evolution alongside implementation records.
 - **Tests & Verification:** Documentation-only update; no application code modified (previous code verified via `5/5` tests passing, `0` oxlint warnings/errors, and Vite build).
-- **Status:** Completed locally (not pushed to GitHub; awaiting review/approval).
+- **Status:** Completed locally (`483950c` on `feature/order-tracking-cancellation`).
+
+---
+
+### Stage 8 — Order Summary Pricing, Live Tracking, Cancellation Flows & Ready for Table
+- **Date:** `2027-01-01`
+- **Branch:** `feature/order-tracking-cancellation` (with `main` preserved untouched at `6027ea7` and pre-branch backup at `E:\Projects\RestaurantApp\restaurant-app-backup-pre-order-tracking`)
+- **What Was Done:**
+  - **1. Order Summary Pricing Breakdown (`67fa301`):**
+    - Added centralized promo validation & 5% GST tax calculations (`TAX_RATE = 0.05`, `PROMO_CODES`: `HARVEST15` 15% off, `FORAGE10` 10% off) in `server/validation.js` (`normalizePromoCode`, `calculateOrderPricing`).
+    - Added `POST /api/cart/promo` and `DELETE /api/cart/promo` endpoints across `MemoryStore`, `SupabaseStore`, `server/app.js`, `src/api/client.js`, and `src/api/staticStore.js`, plus additive columns on `customer_sessions` / `orders` and updated `place_order_from_cart` RPC in `supabase/schema.sql`.
+    - Upgraded `Your Order` (`cart`) screen in `src/App.jsx` & `src/App.css` with editable Order Name, Promo code apply/remove cards, `Subtotal`, `Promo Discount`, `GST (5%)`, `Total`, and savings badge.
+  - **2. Live Order Tracking (`776f56a`):**
+    - Extended order & order-item models with `itemStatus` (`queued`, `preparing`, `ready`, `cancelled`), `tableNumber`, `estimatedPrepMinutes`, `kitchenDelay`, `serverNotified`, and stage timestamps (`receivedAt`, `preparingAt`, `readyAt`, `cancelledAt`) plus `PATCH /api/orders/:orderId/kitchen` across all stores.
+    - Upgraded `Tracking` (`status`) view in `src/App.jsx` with chef preparation visual, dynamic ETA, 3-step vertical progress tracker (`Order Received` → `Preparing` → `Ready for Table`), optional Extended Prep notice, itemized kitchen status badges, `Contact Server`, and collapsible `Kitchen Status Controls (Live Demo)`.
+  - **3. Order Cancellation — Full Cancellation (`7f5435b`):**
+    - Added `POST /api/orders/:orderId/cancel` and interactive confirmation modal → `"Requesting cancellation..."` state → `Order Cancelled` summary & calculated refund breakdown (explicitly labeled as calculated refund summary pending staff settlement, with no payment gateway execution claims).
+  - **4. Partial Cancellation (`dc3c3f7`):**
+    - Added shared `evaluatePartialOrFullCancellation()` helper in `server/validation.js` to cancel remaining `queued` items while keeping `preparing` items, recalculating remaining `subtotal`, `discountAmount`, `taxAmount`, `totalAmount`, and accumulated `refundAmount` across `MemoryStore`, `SupabaseStore`, and `staticStore.js`.
+    - Added `Partial Cancellation Update` modal showing cancelled vs. preparing items, original total, calculated refund, and updated remaining total.
+  - **5. Cancellation Unavailable (`5079c61`):**
+    - Handled Scenario C cleanly when all active items are already in preparation (`outcome: 'unavailable'`), displaying `Cancellation Unavailable`, in-preparation item badges, optional server-assistance action, and `Back to Order Tracking`.
+  - **6. Ready for Table Functionality (`e2c6403`):**
+    - Added prominent `READY FOR TABLE` confirmation banner displaying Order number, table/counter assignment, `Confirm Received at Table` completion button, toast alert on 5s poll transition, and cancellation lock (`409 CANCELLATION_UNAVAILABLE` on backend + hidden `Cancel Order` button on frontend).
+- **Files Affected:** `server/validation.js`, `server/app.js`, `server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `supabase/schema.sql`, `src/api/client.js`, `src/api/staticStore.js`, `src/App.jsx`, `src/App.css`, `tests/api.test.mjs`, `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Deliver a complete, synchronized restaurant ordering lifecycle covering promo/GST checkout math, live kitchen tracking, realistic item-level cancellation outcomes, and Ready for Table notifications while preserving Forage & Leaf styling.
+- **Tests & Verification:**
+  - `agy-node.cmd --test tests\api.test.mjs`: **5/5 passing** (`0` failed, `0` skipped), covering promo codes, 5% GST, kitchen progression, Scenario A full cancel, Scenario B partial cancel recalculation, Scenario C unavailable cancel, `Ready for Table` `409` cancellation lock, and `staticStore` parity.
+  - `oxlint`: **0 warnings, 0 errors** across 14 files.
+  - `vite build`: Succeeded cleanly (`76 modules transformed` in `702ms`).
+  - Live E2E Browser Verification (`http://localhost:3194` on desktop `1440×900` & mobile `390×844`): Verified Subtotal/Promo/GST breakdown (`HARVEST15` `₹896.96`), `Place Order` → Tracking, Full Cancellation + reload persistence (`Order FL-1001`), Partial Cancellation (`Order FL-1002` recalculated from `₹1055.25` to `₹435.75`, refund `₹619.50`), Cancellation Unavailable → `Back to Order Tracking`, `Ready for Table` confirmation & disabled cancellation, and mobile `390×844` layout with `0` horizontal overflow, `0` console errors, and `0` failed requests across 50 network calls.
+- **Status:** Completed locally on branch `feature/order-tracking-cancellation` (not pushed to GitHub; `main` untouched at `6027ea7`).
 
 ---
 
@@ -346,11 +408,11 @@ restaurant-app/
   1. `menu_categories` (`id`, `name`, `slug`, `display_order`, `is_active`, `created_at`)
   2. `menu_subcategories` (`id`, `category_id`, `name`, `slug`, `display_order`, `is_active`, `created_at`)
   3. `menu_items` (`id`, `category_id`, `subcategory_id`, `name`, `description`, `detailed_description`, `serving_info`, `price`, `image_key`, `is_vegetarian`, `is_available`, `display_order`, `dietary_tags` JSONB, `allergens` JSONB, `spice_level`, `prep_time`, `calories`, `menu_badges` JSONB, `chef_note`, `featured_ingredients` JSONB, `customization_groups` JSONB)
-  4. `customer_sessions` (`id` UUID, `customer_name`, `order_type`, `created_at`, `updated_at`, `last_active_at`)
+  4. `customer_sessions` (`id` UUID, `customer_name`, `order_type`, `promo_code`, `created_at`, `updated_at`, `last_active_at`)
   5. `cart_items` (`id`, `session_id`, `menu_item_id`, `config_key`, `selected_options` JSONB, `special_instructions`, `quantity`, `UNIQUE (session_id, menu_item_id, config_key)`)
-  6. `orders` (`id` UUID, `order_number` via `order_number_seq` `FL-1001+`, `session_id`, `customer_name`, `order_type`, `status`, `item_count`, `subtotal`, `total_amount`)
-  7. `order_items` (`id`, `order_id`, `menu_item_id`, `item_name`, `unit_price`, `quantity`, `line_total`, `is_vegetarian`, `selected_options` JSONB, `special_instructions`)
-- **Database Logic & Security:** `set_updated_at()` triggers on mutable tables, atomic `place_order_from_cart(UUID, TEXT, TEXT)` `SECURITY DEFINER` RPC calculating option deltas directly from `cart_items.selected_options`, and Row Level Security enabled on all 7 tables (public `SELECT` allowed only on menu tables; sessions, carts, and orders locked to server `service_role`).
+  6. `orders` (`id` UUID, `order_number` via `order_number_seq` `FL-1001+`, `session_id`, `customer_name`, `order_type`, `status`, `item_count`, `subtotal`, `promo_code`, `discount_amount`, `tax_rate`, `tax_amount`, `total_amount`, `table_number`, `estimated_prep_minutes`, `kitchen_delay`, `server_notified`, `cancellation_outcome`, `refund_amount`, `received_at`, `preparing_at`, `ready_at`, `cancelled_at`)
+  7. `order_items` (`id`, `order_id`, `menu_item_id`, `item_name`, `unit_price`, `quantity`, `line_total`, `is_vegetarian`, `item_status`, `selected_options` JSONB, `special_instructions`)
+- **Database Logic & Security:** `set_updated_at()` triggers on mutable tables, atomic `place_order_from_cart(UUID, TEXT, TEXT)` `SECURITY DEFINER` RPC calculating option deltas, promo discounts (`HARVEST15`, `FORAGE10`), and 5% GST directly in PostgreSQL, and Row Level Security enabled on all 7 tables (public `SELECT` allowed only on menu tables; sessions, carts, and orders locked to server `service_role`).
 
 ### REST API Endpoints (`server/app.js`)
 | Method | Endpoint | Purpose |
@@ -360,7 +422,8 @@ restaurant-app/
 | `GET` | `/api/menu/:id` | Single menu item with full detail metadata |
 | `POST` | `/api/sessions` | Create or update customer session (`Dine-in` / `Takeaway`) |
 | `GET` / `PATCH` | `/api/sessions/:sessionId` | Retrieve or update customer session |
-| `GET` / `DELETE` | `/api/cart` | Retrieve cart summary or clear all session cart items |
+| `GET` / `DELETE` | `/api/cart` | Retrieve cart pricing breakdown & items, or clear cart |
+| `POST` / `DELETE` | `/api/cart/promo` | Apply or remove promo code (`HARVEST15`, `FORAGE10`) with server discount & GST recalculation |
 | `POST` | `/api/cart/items` | Add item with optional `selectedOptions` and `specialInstructions` |
 | `PATCH` / `DELETE` | `/api/cart/items/:menuItemId` | Update quantity or remove item by `menuItemId` + `configKey` |
 | `PATCH` / `DELETE` | `/api/cart/line-items/:cartItemId` | Update quantity or remove specific customized cart row by `id` |
@@ -368,6 +431,8 @@ restaurant-app/
 | `POST` / `GET` | `/api/orders` | Place order from cart or list session orders |
 | `GET` | `/api/orders/:orderId` | Fetch order (enforces matching `x-session-id` when provided) |
 | `PATCH` | `/api/orders/:orderId/status` | Update order fulfillment status |
+| `PATCH` | `/api/orders/:orderId/kitchen` | Kitchen progression (`start_item`, `start_all`, `toggle_delay`, `mark_ready`, `notify_server`) |
+| `POST` | `/api/orders/:orderId/cancel` | Evaluate and apply Full, Partial, or Unavailable order cancellation |
 
 ---
 
@@ -379,6 +444,7 @@ restaurant-app/
 - Enhanced Cart rows minimally to list selected options and special instructions beneath item names without altering the existing cart layout.
 - Scaled the desktop and laptop experience via `--container-max` breakpoints (`min(86vw, 1920px)` on `>= 1400px` desktop, `min(88vw, 1320px)` on `1024px–1399px` laptop, `92vw` on `700px–1023px` tablet), upgrading `.dish-list` to 4 / 3 / 2 / 1 equal-height columns, aligning `.topbar-inner` + inline `.desktop-search-pill` + `.menu-toolbar`, centering the floating `.bottom-nav` / `.detail-bottom-bar` dock, and adding a sticky 2-column `.detail-layout` on wide viewports while keeping mobile intact.
 - Added design-preserving motion & UX polish (`2026-12-24`): smooth card hover lift & image zoom, category filter fade transitions, 6-card skeleton menu loader, quantity pop & cart badge pulse animations, floating add/update toast, smooth detail open/close animations, Menu scroll-position restoration, reload persistence via `sessionStorage`, `You May Also Like` recommendations, and clear `Unavailable` state handling.
+- Added Order Summary, Live Tracking, Cancellation Scenarios & Ready for Table UX (`2027-01-01`): `Your Order` promo/GST breakdown cards, 3-step live kitchen tracker with ETA & chef visual, confirmation/requesting/result bottom sheets for Full/Partial/Unavailable cancellations, calculated refund breakdown summaries, and prominent green `Ready for Table` banner matching Forage & Leaf tokens.
 
 ---
 
@@ -389,30 +455,31 @@ restaurant-app/
 - **Line-Item Collision Prevention:** Replaced `UNIQUE (session_id, menu_item_id)` with `(session_id, menu_item_id, config_key)` and added `/api/cart/line-items/:cartItemId` (`PATCH`, `PUT`, `DELETE`) so multiple customizations of the same dish coexist in the cart and can be edited without breaking legacy `/api/cart/items/:menuItemId` callers.
 - **Screen-Transition Scroll & Reload Handling (`src/App.jsx`):** Initially reset `window.scrollTo(0, 0)` on every transition (`9489b88`), then upgraded (`2026-12-24`) to preserve and restore Menu scroll offset (`menuScrollYRef`) when returning from Dish Detail while resetting to `(0, 0)` on all other screen changes, plus saving active view/filters/draft detail in `sessionStorage` to survive page refreshes without restarting at the Welcome splash.
 
-### Verification Results Recorded (`2026-12-13`, `2026-12-16` & `2026-12-24`)
+### Verification Results Recorded (`2026-12-13`, `2026-12-16`, `2026-12-24` & `2027-01-01`)
 - **Automated Tests (`tests/api.test.mjs`):** **5/5 passing** (`0` failed, `0` skipped):
   1. `exports SupabaseStore class cleanly`
   2. `returns health check metadata`
   3. `retrieves menu categories, subcategories, detail metadata, and filtered items` (includes multi-term dietary/ingredient search & `409 ITEM_UNAVAILABLE` check on unavailable items)
-  4. `validates and persists customer sessions, cart customizations, and order placement` (includes `MISSING_REQUIRED_OPTION`, `MAX_SELECTION_EXCEEDED`, `PUT /api/cart/line-items/:cartItemId`, and order snapshots)
-  5. `supports static fallback mode using localStorage for GitHub Pages hosting` (includes `staticUpdateCartLineItem`)
+  4. `validates and persists customer sessions, cart customizations, and order placement` (includes promo discounts, 5% GST, kitchen item progression, Full/Partial/Unavailable cancellations, `Ready for Table` `409` cancellation lock, `MISSING_REQUIRED_OPTION`, `MAX_SELECTION_EXCEEDED`, `PUT /api/cart/line-items/:cartItemId`, and order snapshots)
+  5. `supports static fallback mode using localStorage for GitHub Pages hosting` (includes `staticUpdateCartLineItem`, promo codes, partial/unavailable cancel, and `mark_ready`)
 - **Linter (`oxlint`):** **0 warnings, 0 errors** across 14 files.
-- **Production Builds (`vite build`):** Both static Pages (`/restaurant-app/`, 76 modules) and standard (`/`, 76 modules) built cleanly.
-- **Live Browser Checks:** Verified locally across `http://localhost:3199` (`2026-12-13`), `http://localhost:3198` (`2026-12-16`), `http://localhost:3197` (multi-viewport desktop/laptop/tablet/mobile layout check), and `http://localhost:3195` (`2026-12-24`: all categories, combined filter+search, Menu scroll restoration, Detail customisations + recommendations + toast/cart animations, Cart reload persistence, and mobile overflow check with 0 console errors across 50 requests); verified GitHub Pages deployment (`https://platynotavailable.github.io/restaurant-app/`).
+- **Production Builds (`vite build`):** Built cleanly (76 modules).
+- **Live Browser Checks:** Verified locally across `http://localhost:3199` (`2026-12-13`), `http://localhost:3198` (`2026-12-16`), `http://localhost:3197` (multi-viewport desktop/laptop/tablet/mobile layout check), `http://localhost:3195` (`2026-12-24`), and `http://localhost:3194` (`2027-01-01`: `Your Order` promo/GST pricing, Live Order Tracking, Scenario A Full Cancel + reload persistence, Scenario B Partial Cancel recalculation, Scenario C Unavailable Cancel -> Back to Tracking, `Ready for Table` confirmation & disabled cancel button, and mobile `390×844` layout with `0` console errors across 50 requests); verified GitHub Pages deployment (`https://platynotavailable.github.io/restaurant-app/`).
 
 ---
 
 ## 11. Current Project Status
 
-- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` branch remote at `6027ea7`; Stages 5, 6, and 7 completed locally and awaiting push approval).
-- **Static Live Preview:** Active at `https://platynotavailable.github.io/restaurant-app/` via GitHub Actions (`Deploy to GitHub Pages`).
-- **Backend / Database Readiness:** Code and SQL migrations/seeds are complete and tested against `MemoryStore` and `staticStore`; `.env` is intentionally unconfigured locally (`memory-fallback` mode).
+- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` untouched at `6027ea7`; `feature/order-tracking-cancellation` contains Stages 5–8 across clean incremental commits awaiting push/merge approval).
+- **Static Live Preview:** Active at `https://platynotavailable.github.io/restaurant-app/` via GitHub Actions (`Deploy to GitHub Pages`, currently serving `main` at `6027ea7`).
+- **Backend / Database Readiness:** Code and SQL migrations/seeds (`supabase/schema.sql`) are complete and verified against `MemoryStore` and `staticStore`; `.env` is intentionally unconfigured locally (`memory-fallback` mode).
 
 ---
 
 ## 12. Pending Tasks and Future Improvements
 
-- **Live Supabase Provisioning:** Configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `REQUIRE_SUPABASE=true` on the target host and apply `supabase/schema.sql` + `supabase/seed.sql` to a live Supabase project (note: `SupabaseStore` has not yet been integration-tested against a live hosted Supabase instance).
+- **Live Supabase Provisioning & Schema Migration:** Apply the additive columns and updated `place_order_from_cart` RPC in `supabase/schema.sql` + `supabase/seed.sql` to a live Supabase project and configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `REQUIRE_SUPABASE=true` (note: `SupabaseStore` has not yet been integration-tested against a live hosted Supabase instance).
+- **Real Payment & Refund Gateway Integration:** Refund amounts in cancellation flows are calculated transparently from order pricing data; integrate a real payment provider (e.g., Razorpay/Stripe) before triggering automated bank/card refunds.
 - **Public Full-Stack Backend Hosting:** Deploy the Express server (`npm run build && npm start`) to a Node host (e.g., Render, Railway, or Fly.io) if real server-side sessions and shared multi-device order persistence are required in production.
 - **Kitchen / Staff Order Management UI:** `PATCH /api/orders/:orderId/status` is implemented on the backend, but no staff/admin interface exists yet to transition orders (`received` → `preparing` → `ready` → `completed`).
 - **Automated Frontend UI / E2E Tests:** Add automated browser/component tests (e.g., Vitest + Testing Library or Playwright) to CI alongside `tests/api.test.mjs`.
