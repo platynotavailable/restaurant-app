@@ -15,6 +15,7 @@ import {
   updateCartLineItem,
   updateCartLineItemQuantity,
   updateOrderKitchen,
+  updateOrderStatus,
 } from './api/client'
 import orderHeroPhoto from './assets/food/order-hero.jpg'
 import risottoPhoto from './assets/food/risotto.jpg'
@@ -470,11 +471,17 @@ function App() {
   useEffect(() => {
     if (screen !== 'status' || !activeOrder?.id || !sessionId) return
     let cancelled = false
+    const lastStatus = activeOrder.status
 
     async function refreshOrder() {
       try {
         const updated = await fetchOrderById(sessionId, activeOrder.id)
-        if (!cancelled) setActiveOrder(updated)
+        if (!cancelled) {
+          if (lastStatus !== 'ready' && updated.status === 'ready') {
+            showCartFeedback(`Order ${updated.orderNumber} is Ready for Table!`)
+          }
+          setActiveOrder(updated)
+        }
       } catch {
         // Keep last known order state if transient refresh fails
       }
@@ -486,7 +493,7 @@ function App() {
       cancelled = true
       clearInterval(timer)
     }
-  }, [screen, activeOrder?.id, sessionId])
+  }, [screen, activeOrder?.id, activeOrder?.status, sessionId, showCartFeedback])
 
   const cart = useMemo(() => summarizeCartQuantities(cartItems), [cartItems])
   const count = serverCartTotals.itemCount
@@ -819,6 +826,21 @@ function App() {
       }
     } catch (err) {
       setActionError(err.message || 'Could not update kitchen status.')
+    } finally {
+      setKitchenBusy(false)
+    }
+  }
+
+  async function handleConfirmOrderReceived() {
+    if (!activeOrder?.id || kitchenBusy) return
+    setKitchenBusy(true)
+    setActionError('')
+    try {
+      const updated = await updateOrderStatus(activeOrder.id, 'completed')
+      setActiveOrder(updated)
+      showCartFeedback(`Order ${updated.orderNumber} marked received — enjoy your meal!`)
+    } catch (err) {
+      setActionError(err.message || 'Could not confirm delivery.')
     } finally {
       setKitchenBusy(false)
     }
@@ -1576,6 +1598,49 @@ function App() {
             </div>
           ) : (
             <div className="tracking-stack">
+              {step3Done && (
+                <section className="ready-table-banner" role="status" aria-live="polite">
+                  <div className="ready-table-head">
+                    <div className="ready-table-icon">
+                      <span className="material-symbols-outlined">notifications_active</span>
+                    </div>
+                    <div className="ready-table-copy">
+                      <span className="ready-table-kicker">
+                        {orderStatus === 'completed' ? 'SERVED & COMPLETED' : 'READY FOR TABLE'}
+                      </span>
+                      <h2>
+                        {activeOrder.orderType === 'Takeaway'
+                          ? 'Your order is ready for pickup!'
+                          : 'Your order is ready for your table!'}
+                      </h2>
+                      <p>
+                        {orderStatus === 'completed'
+                          ? `Confirmed received for Order ${activeOrder.orderNumber}. Enjoy your meal at Forage & Leaf!`
+                          : activeOrder.orderType === 'Takeaway'
+                            ? `Order ${activeOrder.orderNumber} is freshly packed and waiting at ${activeOrder.tableNumber || 'Takeaway Counter'}.`
+                            : `Order ${activeOrder.orderNumber} is freshly plated and coming to ${activeOrder.tableNumber || 'your table'} now.`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="ready-table-badges">
+                    <span>Order {activeOrder.orderNumber}</span>
+                    <span>{activeOrder.tableNumber || activeOrder.orderType}</span>
+                    <span>{activeOrder.orderType}</span>
+                  </div>
+                  {orderStatus === 'ready' && (
+                    <button
+                      type="button"
+                      className="ready-confirm-btn"
+                      onClick={handleConfirmOrderReceived}
+                      disabled={kitchenBusy}
+                    >
+                      <span>Confirm Received at Table</span>
+                      <span className="material-symbols-outlined">check_circle</span>
+                    </button>
+                  )}
+                </section>
+              )}
+
               <section className="tracking-hero-card">
                 <div className="tracking-hero-media">
                   <img src={orderHeroPhoto} alt="Forage & Leaf kitchen preparation" />
@@ -1583,7 +1648,7 @@ function App() {
                 </div>
                 <div className="tracking-hero-body">
                   <div
-                    className={`tracking-hero-badge ${activeOrder.kitchenDelay ? 'delay' : ''}`}
+                    className={`tracking-hero-badge ${step3Done ? 'ready' : activeOrder.kitchenDelay ? 'delay' : ''}`}
                   >
                     <span className="material-symbols-outlined">
                       {activeOrder.kitchenDelay
@@ -1852,6 +1917,12 @@ function App() {
                   >
                     Cancel Order
                   </button>
+                )}
+
+                {step3Done && (
+                  <p className="cancel-closed-note">
+                    Order is ready — cancellation is no longer available.
+                  </p>
                 )}
 
                 <button

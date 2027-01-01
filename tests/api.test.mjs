@@ -419,6 +419,24 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(cancelUnavailableRes.data.reason, 'already_preparing')
     assert.equal(cancelUnavailableRes.data.order.status, 'preparing')
     assert.equal(cancelUnavailableRes.data.keptItems.length, 1)
+
+    // Scenario Ready for Table: mark ready, preserve cancelled items, and block cancellation
+    const readyRes = await api(`/api/orders/${multiOrder.id}/kitchen`, {
+      method: 'PATCH',
+      body: { action: 'mark_ready' },
+    })
+    assert.equal(readyRes.status, 200)
+    assert.equal(readyRes.data.order.status, 'ready')
+    assert.equal(readyRes.data.order.items[0].itemStatus, 'ready')
+    assert.equal(readyRes.data.order.items[1].itemStatus, 'cancelled')
+
+    const cancelWhenReady = await api(`/api/orders/${multiOrder.id}/cancel`, {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {},
+    })
+    assert.equal(cancelWhenReady.status, 409)
+    assert.equal(cancelWhenReady.data.error.code, 'CANCELLATION_UNAVAILABLE')
   })
 
   it('supports static fallback mode using localStorage for GitHub Pages hosting', async () => {
