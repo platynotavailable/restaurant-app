@@ -303,6 +303,18 @@ export function createApp(store, { databaseMode = 'memory-fallback', supabaseCon
     }),
   )
 
+  app.patch(
+    '/api/orders/:orderId/kitchen',
+    asyncHandler(async (req, res) => {
+      const orderId = requireUuid(req.params.orderId, 'orderId')
+      const order = await store.updateOrderKitchen(orderId, {
+        action: typeof req.body?.action === 'string' ? req.body.action : '',
+        itemId: req.body?.itemId,
+      })
+      res.json({ order })
+    }),
+  )
+
   // Unknown API routes return JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({

@@ -304,17 +304,33 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(cartAfter.status, 200)
     assert.equal(cartAfter.data.cart.itemCount, 0)
 
-    // Update order status and retrieve
+    // Update order status and kitchen progression
     const statusUpdate = await api(`/api/${'orders'}/${order.id}/status`, {
       method: 'PATCH',
       body: { status: 'preparing' },
     })
     assert.equal(statusUpdate.status, 200)
     assert.equal(statusUpdate.data.order.status, 'preparing')
+    assert.ok(statusUpdate.data.order.items.every((item) => item.itemStatus === 'preparing'))
+
+    const delayToggle = await api(`/api/orders/${order.id}/kitchen`, {
+      method: 'PATCH',
+      body: { action: 'toggle_delay' },
+    })
+    assert.equal(delayToggle.status, 200)
+    assert.equal(delayToggle.data.order.kitchenDelay, true)
+
+    const notifyRes = await api(`/api/orders/${order.id}/kitchen`, {
+      method: 'PATCH',
+      body: { action: 'notify_server' },
+    })
+    assert.equal(notifyRes.status, 200)
+    assert.equal(notifyRes.data.order.serverNotified, true)
 
     const fetched = await api(`/api/orders/${order.id}`, { headers: sessionHeaders })
     assert.equal(fetched.status, 200)
     assert.equal(fetched.data.order.status, 'preparing')
+    assert.equal(fetched.data.order.kitchenDelay, true)
 
     // Other session cannot read order
     const otherSession = await api('/api/sessions', { method: 'POST', body: {} })

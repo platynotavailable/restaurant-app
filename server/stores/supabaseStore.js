@@ -3,6 +3,7 @@ import {
   HttpError,
   PROMO_CODES,
   calculateOrderPricing,
+  computeEstimatedPrepMinutes,
   matchesMenuSearch,
   normalizePromoCode,
   resolveCartCustomization,
@@ -98,6 +99,16 @@ function mapOrder(row) {
     taxRate,
     taxAmount,
     totalAmount: Number(row.total_amount),
+    tableNumber: row.table_number || (row.order_type === 'Dine-in' ? 'Table 04' : 'Takeaway Counter'),
+    estimatedPrepMinutes: row.estimated_prep_minutes || 15,
+    kitchenDelay: Boolean(row.kitchen_delay),
+    serverNotified: Boolean(row.server_notified),
+    cancellationOutcome: row.cancellation_outcome || null,
+    refundAmount: Number(row.refund_amount || 0),
+    receivedAt: row.received_at || row.created_at,
+    preparingAt: row.preparing_at || null,
+    readyAt: row.ready_at || null,
+    cancelledAt: row.cancelled_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     items: (row.order_items || [])
@@ -111,6 +122,7 @@ function mapOrder(row) {
         quantity: oi.quantity,
         lineTotal: Number(oi.line_total),
         veg: Boolean(oi.is_vegetarian),
+        itemStatus: oi.item_status || 'queued',
         selectedOptions: Array.isArray(oi.selected_options) ? oi.selected_options : [],
         specialInstructions: oi.special_instructions || '',
       })),
@@ -622,10 +634,22 @@ export class SupabaseStore {
       taxRate: data.taxRate !== undefined ? Number(data.taxRate) : 0.05,
       taxAmount: Number(data.taxAmount || 0),
       totalAmount: Number(data.totalAmount),
+      tableNumber:
+        data.tableNumber || (data.orderType === 'Dine-in' ? 'Table 04' : 'Takeaway Counter'),
+      estimatedPrepMinutes: data.estimatedPrepMinutes || 15,
+      kitchenDelay: Boolean(data.kitchenDelay),
+      serverNotified: Boolean(data.serverNotified),
+      cancellationOutcome: data.cancellationOutcome || null,
+      refundAmount: Number(data.refundAmount || 0),
+      receivedAt: data.receivedAt || data.createdAt,
+      preparingAt: data.preparingAt || null,
+      readyAt: data.readyAt || null,
+      cancelledAt: data.cancelledAt || null,
       items: (data.items || []).map((item) => ({
         ...item,
         unitPrice: Number(item.unitPrice),
         lineTotal: Number(item.lineTotal),
+        itemStatus: item.itemStatus || 'queued',
         selectedOptions: Array.isArray(item.selectedOptions) ? item.selectedOptions : [],
         specialInstructions: item.specialInstructions || '',
       })),
@@ -662,9 +686,37 @@ export class SupabaseStore {
   }
 
   async updateOrderStatus(orderId, status) {
+    const existing = await this.getOrderById(orderId)
+    const now = new Date().toISOString()
+    const patch = { status }
+
+    if (status === 'preparing') {
+      if (!existing.preparingAt) patch.preparing_at = now
+      await this.client
+        .from('order_items')
+        .update({ item_status: 'preparing' })
+        .eq('order_id', orderId)
+        .eq('item_status', 'queued')
+    } else if (status === 'ready') {
+      if (!existing.preparingAt) patch.preparing_at = now
+      if (!existing.readyAt) patch.ready_at = now
+      patch.kitchen_delay = false
+      await this.client
+        .from('order_items')
+        .update({ item_status: 'ready' })
+        .eq('order_id', orderId)
+        .neq('item_status', 'cancelled')
+    } else if (status === 'cancelled') {
+      patch.cancelled_at = now
+      await this.client
+        .from('order_items')
+        .update({ item_status: 'cancelled' })
+        .eq('order_id', orderId)
+    }
+
     const { data, error } = await this.client
       .from('orders')
-      .update({ status })
+      .update(patch)
       .eq('id', orderId)
       .select('*, order_items(*)')
       .single()
@@ -677,5 +729,68 @@ export class SupabaseStore {
     }
 
     return mapOrder(data)
+  }
+
+  async updateOrderKitchen(orderId, { action, itemId } = {}) {
+    const existing = await this.getOrderById(orderId)
+    const now = new Date().toISOString()
+
+    if (action === 'notify_server') {
+      const { data, error } = await this.client
+        .from('orders')
+        .update({ server_notified: true })
+        .eq('id', orderId)
+        .select('*, order_items(*)')
+        .single()
+      if (error) this._throwDbError(error, 'Failed to notify floor staff.')
+      return mapOrder(data)
+    }
+
+    if (existing.status === 'cancelled' || existing.status === 'completed') {
+      throw new HttpError(409, 'ORDER_CLOSED', `Cannot modify closed order (${existing.status}).`)
+    }
+
+    if (action === 'start_item') {
+      const target =
+        itemId !== undefined
+          ? existing.items.find((i) => i.id === Number(itemId) && i.itemStatus !== 'cancelled')
+          : existing.items.find((i) => i.itemStatus === 'queued')
+      if (target) {
+        const { error: itemErr } = await this.client
+          .from('order_items')
+          .update({ item_status: 'preparing' })
+          .eq('order_id', orderId)
+          .eq('id', target.id)
+        if (itemErr) this._throwDbError(itemErr, 'Failed to update order item status.')
+        const patch = { status: 'preparing' }
+        if (!existing.preparingAt) patch.preparing_at = now
+        const { error: ordErr } = await this.client.from('orders').update(patch).eq('id', orderId)
+        if (ordErr) this._throwDbError(ordErr, 'Failed to update order status.')
+      }
+      return this.getOrderById(orderId)
+    }
+
+    if (action === 'start_all') {
+      return this.updateOrderStatus(orderId, 'preparing')
+    }
+
+    if (action === 'toggle_delay') {
+      const nextDelay = !existing.kitchenDelay
+      const nextEta = computeEstimatedPrepMinutes(existing.items, nextDelay)
+      const { data, error } = await this.client
+        .from('orders')
+        .update({ kitchen_delay: nextDelay, estimated_prep_minutes: nextEta })
+        .eq('id', orderId)
+        .select('*, order_items(*)')
+        .single()
+      if (error) this._throwDbError(error, 'Failed to update kitchen delay status.')
+      return mapOrder(data)
+    }
+
+    if (action === 'mark_ready') {
+      return this.updateOrderStatus(orderId, 'ready')
+    }
+
+    throw new HttpError(400, 'INVALID_KITCHEN_ACTION', 'Unsupported kitchen action.')
   }
 }

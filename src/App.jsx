@@ -13,6 +13,7 @@ import {
   saveSession,
   updateCartLineItem,
   updateCartLineItemQuantity,
+  updateOrderKitchen,
 } from './api/client'
 import orderHeroPhoto from './assets/food/order-hero.jpg'
 import risottoPhoto from './assets/food/risotto.jpg'
@@ -89,6 +90,22 @@ function resolveIngredientImage(imageKey) {
 function formatInr(amount) {
   const num = Number(amount || 0)
   return Number.isInteger(num) ? `₹${num}` : `₹${num.toFixed(2)}`
+}
+
+function formatOrderClock(isoString) {
+  if (!isoString) return ''
+  try {
+    return new Date(isoString).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+const ITEM_STATUS_LABELS = {
+  queued: 'Queued',
+  preparing: 'Preparing',
+  ready: 'Ready',
+  cancelled: 'Cancelled',
 }
 
 function summarizeCartQuantities(cartItems) {
@@ -223,6 +240,7 @@ function App() {
 
   const [submittingSession, setSubmittingSession] = useState(false)
   const [placingOrder, setPlacingOrder] = useState(false)
+  const [kitchenBusy, setKitchenBusy] = useState(false)
   const [pendingItemIds, setPendingItemIds] = useState({})
   const [cartPulse, setCartPulse] = useState(false)
   const [feedbackToast, setFeedbackToast] = useState('')
@@ -781,6 +799,25 @@ function App() {
       setActionError(err.message || 'Could not remove promo code.')
     } finally {
       setPromoBusy(false)
+    }
+  }
+
+  async function handleKitchenAction(action, itemId) {
+    if (!activeOrder?.id || kitchenBusy) return
+    setKitchenBusy(true)
+    setActionError('')
+    try {
+      const updated = await updateOrderKitchen(activeOrder.id, { action, itemId })
+      setActiveOrder(updated)
+      if (action === 'notify_server') {
+        showCartFeedback(`Staff notified for ${updated.tableNumber || 'your order'}`)
+      } else if (action === 'mark_ready') {
+        showCartFeedback(`Order ${updated.orderNumber} is Ready for Table`)
+      }
+    } catch (err) {
+      setActionError(err.message || 'Could not update kitchen status.')
+    } finally {
+      setKitchenBusy(false)
     }
   }
 
@@ -1467,41 +1504,319 @@ function App() {
 
   if (screen === 'status') {
     const displayName = activeOrder?.customerName || name
-    const statusLabel = activeOrder
-      ? ORDER_STATUS_LABELS[activeOrder.status] || activeOrder.status
-      : 'No active order'
+    const orderStatus = activeOrder?.status || 'received'
+    const etaBase = Number(activeOrder?.estimatedPrepMinutes || 14)
+    const etaLabel =
+      orderStatus === 'ready' || orderStatus === 'completed'
+        ? 'Ready now'
+        : orderStatus === 'cancelled'
+          ? 'Cancelled'
+          : `${Math.max(5, etaBase - 3)} - ${etaBase} min`
+
+    const step1Done = Boolean(activeOrder)
+    const step2Active = orderStatus === 'preparing'
+    const step2Done = orderStatus === 'ready' || orderStatus === 'completed'
+    const step3Done = orderStatus === 'ready' || orderStatus === 'completed'
 
     return (
       <>
         <header className="topbar">
-          <div className="topbar-inner topbar-left-group">
-            <button className="back" onClick={() => setScreen('menu')}>
-              ‹
-            </button>
-            <h1>Order Status</h1>
+          <div className="topbar-inner">
+            <div className="topbar-left-group" style={{ display: 'flex', alignItems: 'center' }}>
+              <button className="back" onClick={() => setScreen('menu')}>
+                ‹
+              </button>
+              <h1>Tracking</h1>
+            </div>
+            {activeOrder && (
+              <span className="tracking-table-pill">
+                {activeOrder.tableNumber || activeOrder.orderType}
+              </span>
+            )}
           </div>
         </header>
-        <main className="status-page">
-          <span className="material-symbols-outlined status-icon">restaurant</span>
-          {activeOrder ? (
-            <>
-              <h2>You're all set{displayName ? `, ${displayName}` : ''}.</h2>
-              <p>
-                Order {activeOrder.orderNumber} ({activeOrder.orderType}) · {activeOrder.itemCount}{' '}
-                {activeOrder.itemCount === 1 ? 'item' : 'items'} · {formatInr(activeOrder.totalAmount)}.
-              </p>
-            </>
-          ) : (
-            <>
+        <main className="tracking-page">
+          {actionError && <p className="api-error">{actionError}</p>}
+          {!activeOrder ? (
+            <div className="status-page status-empty">
+              <span className="material-symbols-outlined status-icon">restaurant</span>
               <h2>No order placed yet{displayName ? `, ${displayName}` : ''}.</h2>
               <p>Add dishes from the menu and place your order to track it here.</p>
-            </>
+              <div className="status-pill">No active order</div>
+              <button className="continue" onClick={() => setScreen('menu')}>
+                <span>Back to menu</span>
+                <span>→</span>
+              </button>
+            </div>
+          ) : (
+            <div className="tracking-stack">
+              <section className="tracking-hero-card">
+                <div className="tracking-hero-media">
+                  <img src={orderHeroPhoto} alt="Forage & Leaf kitchen preparation" />
+                  <div className="tracking-hero-scrim" />
+                </div>
+                <div className="tracking-hero-body">
+                  <div
+                    className={`tracking-hero-badge ${activeOrder.kitchenDelay ? 'delay' : ''}`}
+                  >
+                    <span className="material-symbols-outlined">
+                      {activeOrder.kitchenDelay
+                        ? 'timelapse'
+                        : step3Done
+                          ? 'check_circle'
+                          : 'skillet'}
+                    </span>
+                  </div>
+                  {activeOrder.kitchenDelay && orderStatus === 'preparing' && (
+                    <span className="tracking-delay-chip">
+                      <span className="material-symbols-outlined">schedule</span>
+                      Extended prep
+                    </span>
+                  )}
+                  <h2 className="tracking-eta">{etaLabel}</h2>
+                  <p className="tracking-headline">
+                    {orderStatus === 'received' && 'Order sent to our kitchen'}
+                    {orderStatus === 'preparing' &&
+                      (activeOrder.kitchenDelay
+                        ? 'The kitchen is perfecting your dish'
+                        : 'The chef is crafting your meal')}
+                    {step3Done && 'Your order is ready for pickup / table'}
+                    {orderStatus === 'cancelled' && 'This order has been cancelled'}
+                  </p>
+                  <p className="tracking-subcopy">
+                    {orderStatus === 'received' &&
+                      `Thank you${displayName ? `, ${displayName}` : ''}. Our culinary team is queuing your dishes now.`}
+                    {orderStatus === 'preparing' &&
+                      (activeOrder.kitchenDelay
+                        ? 'Our team is giving your dishes extra care to ensure perfection. Thank you for your patience.'
+                        : 'Your order is in the kitchen and being prepared fresh with care.')}
+                    {step3Done &&
+                      `${activeOrder.orderNumber} (${activeOrder.tableNumber || activeOrder.orderType}) is ready.`}
+                    {orderStatus === 'cancelled' &&
+                      'All items on this order were cancelled before completion.'}
+                  </p>
+                </div>
+              </section>
+
+              <section className="tracking-card" aria-label="Order progress">
+                <h3 className="tracking-card-kicker">ORDER STATUS</h3>
+                <div className="tracking-steps">
+                  <div className={`tracking-step ${step1Done ? 'done' : ''}`}>
+                    <div className="tracking-step-rail">
+                      <span className="tracking-node">
+                        <span className="material-symbols-outlined">check</span>
+                      </span>
+                      <span className={`tracking-line ${step2Active || step2Done ? 'active' : ''}`} />
+                    </div>
+                    <div className="tracking-step-copy">
+                      <b>Order Received</b>
+                      <small>{formatOrderClock(activeOrder.receivedAt || activeOrder.createdAt)}</small>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`tracking-step ${step2Done ? 'done' : step2Active ? 'active' : 'pending'}`}
+                  >
+                    <div className="tracking-step-rail">
+                      <span className="tracking-node">
+                        {step2Done ? (
+                          <span className="material-symbols-outlined">check</span>
+                        ) : (
+                          <span className="tracking-node-dot" />
+                        )}
+                      </span>
+                      <span className={`tracking-line ${step3Done ? 'active' : ''}`} />
+                    </div>
+                    <div className="tracking-step-copy">
+                      <div className="tracking-step-title-row">
+                        <b>Preparing</b>
+                        {activeOrder.kitchenDelay && step2Active && (
+                          <span className="tracking-inline-badge">Extended Care</span>
+                        )}
+                      </div>
+                      <small>
+                        {step2Active
+                          ? activeOrder.kitchenDelay
+                            ? 'Taking extra time for precision plating'
+                            : 'Currently in the kitchen'
+                          : step2Done
+                            ? `Prepared · ${formatOrderClock(activeOrder.preparingAt || activeOrder.updatedAt)}`
+                            : 'Pending kitchen start'}
+                      </small>
+                    </div>
+                  </div>
+
+                  <div className={`tracking-step ${step3Done ? 'done' : 'pending'}`}>
+                    <div className="tracking-step-rail">
+                      <span className="tracking-node">
+                        {step3Done ? (
+                          <span className="material-symbols-outlined">check</span>
+                        ) : (
+                          <span className="tracking-node-dot" />
+                        )}
+                      </span>
+                    </div>
+                    <div className="tracking-step-copy">
+                      <b>Ready for Table</b>
+                      <small>
+                        {step3Done
+                          ? formatOrderClock(activeOrder.readyAt || activeOrder.updatedAt)
+                          : 'Pending'}
+                      </small>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {activeOrder.kitchenDelay && orderStatus === 'preparing' && (
+                <section className="tracking-delay-notice">
+                  <div className="tracking-delay-icon">
+                    <span className="material-symbols-outlined">local_bar</span>
+                  </div>
+                  <div className="tracking-delay-copy">
+                    <strong>Complimentary House Refreshment</strong>
+                    <p>
+                      A seasonal botanical refreshment is on its way to{' '}
+                      {activeOrder.tableNumber || 'your table'} with our compliments while we finish
+                      your order.
+                    </p>
+                  </div>
+                </section>
+              )}
+
+              <section className="tracking-card">
+                <div className="tracking-order-head">
+                  <div className="tracking-order-id">
+                    <span className="tracking-receipt-icon">
+                      <span className="material-symbols-outlined">receipt_long</span>
+                    </span>
+                    <div>
+                      <strong>Order {activeOrder.orderNumber}</strong>
+                      <small>
+                        {activeOrder.orderType} · {activeOrder.itemCount}{' '}
+                        {activeOrder.itemCount === 1 ? 'item' : 'items'}
+                      </small>
+                    </div>
+                  </div>
+                  <strong className="tracking-order-total">
+                    {formatInr(activeOrder.totalAmount)}
+                  </strong>
+                </div>
+
+                <div className="tracking-items-list">
+                  {(activeOrder.items || []).map((item) => {
+                    const st = item.itemStatus || 'queued'
+                    const opts = (item.selectedOptions || []).map((o) => o.label).join(' · ')
+                    return (
+                      <div className={`tracking-item-row ${st}`} key={item.id}>
+                        <div className="tracking-item-main">
+                          <div className="tracking-item-title">
+                            <span>
+                              {item.quantity} × {item.name}
+                            </span>
+                            <span className={`item-status-pill ${st}`}>
+                              {ITEM_STATUS_LABELS[st] || st}
+                            </span>
+                          </div>
+                          {opts && <small className="tracking-item-opts">{opts}</small>}
+                          {item.specialInstructions && (
+                            <small className="tracking-item-opts">
+                              Note: {item.specialInstructions}
+                            </small>
+                          )}
+                        </div>
+                        <span className="tracking-item-price">{formatInr(item.lineTotal)}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                <div className="tracking-mini-totals">
+                  <div>
+                    <span>Subtotal</span>
+                    <span>{formatInr(activeOrder.subtotal)}</span>
+                  </div>
+                  {Number(activeOrder.discountAmount || 0) > 0 && (
+                    <div className="bill-discount">
+                      <span>Discount ({activeOrder.promoCode})</span>
+                      <span>−{formatInr(activeOrder.discountAmount)}</span>
+                    </div>
+                  )}
+                  <div>
+                    <span>GST (5%)</span>
+                    <span>{formatInr(activeOrder.taxAmount || 0)}</span>
+                  </div>
+                  <div className="tracking-mini-final">
+                    <strong>Total Paid / Payable</strong>
+                    <strong>{formatInr(activeOrder.totalAmount)}</strong>
+                  </div>
+                </div>
+              </section>
+
+              <div className="tracking-actions">
+                <button
+                  type="button"
+                  className="continue"
+                  onClick={() => handleKitchenAction('notify_server')}
+                  disabled={kitchenBusy || activeOrder.serverNotified}
+                >
+                  <span>
+                    {activeOrder.serverNotified
+                      ? `Staff Notified (${activeOrder.tableNumber || 'Order'})`
+                      : 'Contact Server'}
+                  </span>
+                  <span className="material-symbols-outlined">room_service</span>
+                </button>
+                <button
+                  type="button"
+                  className="tracking-secondary-btn"
+                  onClick={() => setScreen('menu')}
+                >
+                  Browse Menu
+                </button>
+              </div>
+
+              <details className="kitchen-demo-drawer">
+                <summary>Kitchen Status Controls (Live Demo)</summary>
+                <div className="kitchen-demo-buttons">
+                  <button
+                    type="button"
+                    className="subchip"
+                    onClick={() => handleKitchenAction('start_item')}
+                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
+                  >
+                    Start Prep on Next Item
+                  </button>
+                  <button
+                    type="button"
+                    className="subchip"
+                    onClick={() => handleKitchenAction('start_all')}
+                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
+                  >
+                    Start Prep on All Items
+                  </button>
+                  <button
+                    type="button"
+                    className="subchip"
+                    onClick={() => handleKitchenAction('toggle_delay')}
+                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
+                  >
+                    {activeOrder.kitchenDelay ? 'Clear Extended Prep Notice' : 'Trigger Extended Prep Notice'}
+                  </button>
+                  <button
+                    type="button"
+                    className="subchip"
+                    onClick={() => handleKitchenAction('mark_ready')}
+                    disabled={kitchenBusy || orderStatus === 'ready' || orderStatus === 'cancelled'}
+                  >
+                    Mark Ready for Table
+                  </button>
+                </div>
+              </details>
+            </div>
           )}
-          <div className="status-pill">{statusLabel}</div>
-          <button className="continue" onClick={() => setScreen('menu')}>
-            Back to menu
-          </button>
         </main>
+        <CartToast message={feedbackToast} />
         <BottomNav
           active="status"
           count={count}

@@ -10,7 +10,16 @@ export class HttpError extends Error {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export const ALLOWED_ORDER_TYPES = ['Dine-in', 'Takeaway']
 export const ALLOWED_ORDER_STATUSES = ['received', 'preparing', 'ready', 'completed', 'cancelled']
+export const ALLOWED_ITEM_STATUSES = ['queued', 'preparing', 'ready', 'cancelled']
 export const TAX_RATE = 0.05
+
+export function computeEstimatedPrepMinutes(items = [], kitchenDelay = false) {
+  const activeCount = (items || [])
+    .filter((i) => i.itemStatus !== 'cancelled')
+    .reduce((sum, i) => sum + Number(i.quantity || 1), 0)
+  const base = Math.min(24, Math.max(12, 10 + activeCount * 2))
+  return kitchenDelay ? base + 6 : base
+}
 export const PROMO_CODES = {
   HARVEST15: {
     code: 'HARVEST15',

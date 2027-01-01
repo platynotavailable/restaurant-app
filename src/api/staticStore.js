@@ -5,9 +5,11 @@ import {
 } from '../../server/data/defaultMenu.js'
 import {
   calculateOrderPricing,
+  computeEstimatedPrepMinutes,
   normalizeCustomerName,
   normalizePromoCode,
   resolveCartCustomization,
+  validateOrderStatus,
   validateOrderType,
   validateQuantity,
 } from '../../server/validation.js'
@@ -434,6 +436,19 @@ export async function staticPlaceOrder(sessionId, { customerName, orderType }) {
     lastActiveAt: now,
   }
 
+  const itemsSnapshot = cartSummary.items.map((item, idx) => ({
+    id: idx + 1,
+    menuItemId: item.menuItemId,
+    name: item.name,
+    unitPrice: item.unitPrice,
+    quantity: item.quantity,
+    lineTotal: item.lineTotal,
+    veg: item.veg,
+    itemStatus: 'queued',
+    selectedOptions: item.selectedOptions || [],
+    specialInstructions: item.specialInstructions || '',
+  }))
+
   const order = {
     id: createUuid(),
     orderNumber: `FL-${db.nextOrderNumber++}`,
@@ -451,19 +466,19 @@ export async function staticPlaceOrder(sessionId, { customerName, orderType }) {
     taxRate: cartSummary.taxRate,
     taxAmount: cartSummary.taxAmount,
     totalAmount: cartSummary.totalAmount,
+    tableNumber: effectiveType === 'Dine-in' ? 'Table 04' : 'Takeaway Counter',
+    estimatedPrepMinutes: computeEstimatedPrepMinutes(itemsSnapshot, false),
+    kitchenDelay: false,
+    serverNotified: false,
+    cancellationOutcome: null,
+    refundAmount: 0,
+    receivedAt: now,
+    preparingAt: null,
+    readyAt: null,
+    cancelledAt: null,
     createdAt: now,
     updatedAt: now,
-    items: cartSummary.items.map((item, idx) => ({
-      id: idx + 1,
-      menuItemId: item.menuItemId,
-      name: item.name,
-      unitPrice: item.unitPrice,
-      quantity: item.quantity,
-      lineTotal: item.lineTotal,
-      veg: item.veg,
-      selectedOptions: item.selectedOptions || [],
-      specialInstructions: item.specialInstructions || '',
-    })),
+    items: itemsSnapshot,
   }
 
   db.orders[order.id] = order
@@ -488,8 +503,83 @@ export async function staticFetchOrderById(sessionId, orderId) {
   if (!order) {
     throw createApiError('Order was not found.', 404, 'ORDER_NOT_FOUND')
   }
-  if (order.sessionId !== sessionId) {
+  if (sessionId && order.sessionId !== sessionId) {
     throw createApiError('Order does not belong to this customer session.', 403, 'FORBIDDEN')
   }
+  return order
+}
+
+export async function staticUpdateOrderStatus(orderId, rawStatus) {
+  const db = loadDb()
+  const order = db.orders[orderId]
+  if (!order) {
+    throw createApiError('Order was not found.', 404, 'ORDER_NOT_FOUND')
+  }
+  const status = validateOrderStatus(rawStatus)
+  const now = new Date().toISOString()
+  order.status = status
+  order.updatedAt = now
+  if (status === 'preparing') {
+    if (!order.preparingAt) order.preparingAt = now
+    for (const item of order.items) {
+      if (item.itemStatus === 'queued') item.itemStatus = 'preparing'
+    }
+  } else if (status === 'ready') {
+    if (!order.preparingAt) order.preparingAt = now
+    if (!order.readyAt) order.readyAt = now
+    order.kitchenDelay = false
+    for (const item of order.items) {
+      if (item.itemStatus !== 'cancelled') item.itemStatus = 'ready'
+    }
+  } else if (status === 'cancelled') {
+    order.cancelledAt = now
+    for (const item of order.items) {
+      item.itemStatus = 'cancelled'
+    }
+  }
+  db.orders[orderId] = order
+  saveDb(db)
+  return order
+}
+
+export async function staticUpdateOrderKitchen(orderId, { action, itemId } = {}) {
+  const db = loadDb()
+  const order = db.orders[orderId]
+  if (!order) {
+    throw createApiError('Order was not found.', 404, 'ORDER_NOT_FOUND')
+  }
+  const now = new Date().toISOString()
+  if (action === 'notify_server') {
+    order.serverNotified = true
+    order.updatedAt = now
+    saveDb(db)
+    return order
+  }
+  if (order.status === 'cancelled' || order.status === 'completed') {
+    throw createApiError(`Cannot modify closed order (${order.status}).`, 409, 'ORDER_CLOSED')
+  }
+  if (action === 'start_item') {
+    const target =
+      itemId !== undefined
+        ? order.items.find((i) => i.id === Number(itemId) && i.itemStatus !== 'cancelled')
+        : order.items.find((i) => i.itemStatus === 'queued')
+    if (target) target.itemStatus = 'preparing'
+    if (order.items.some((i) => i.itemStatus === 'preparing')) {
+      order.status = 'preparing'
+      if (!order.preparingAt) order.preparingAt = now
+    }
+  } else if (action === 'start_all') {
+    return staticUpdateOrderStatus(orderId, 'preparing')
+  } else if (action === 'toggle_delay') {
+    order.kitchenDelay = !order.kitchenDelay
+    order.estimatedPrepMinutes = computeEstimatedPrepMinutes(order.items, order.kitchenDelay)
+  } else if (action === 'mark_ready') {
+    return staticUpdateOrderStatus(orderId, 'ready')
+  } else {
+    throw createApiError('Unsupported kitchen action.', 400, 'INVALID_KITCHEN_ACTION')
+  }
+  order.updatedAt = now
+  db.orders[orderId] = order
+  saveDb(db)
   return order
 }

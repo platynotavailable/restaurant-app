@@ -12,6 +12,8 @@ import {
   staticUpdateCartItemQuantity,
   staticUpdateCartLineItem,
   staticUpdateCartLineItemQuantity,
+  staticUpdateOrderKitchen,
+  staticUpdateOrderStatus,
 } from './staticStore'
 
 const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === 'true'
@@ -192,6 +194,24 @@ export async function fetchOrderById(sessionId, orderId) {
   if (IS_STATIC_MODE) return staticFetchOrderById(sessionId, orderId)
   const data = await request(`/api/orders/${encodeURIComponent(orderId)}`, {
     sessionId,
+  })
+  return data.order
+}
+
+export async function updateOrderStatus(orderId, status) {
+  if (IS_STATIC_MODE) return staticUpdateOrderStatus(orderId, status)
+  const data = await request(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+    method: 'PATCH',
+    body: { status },
+  })
+  return data.order
+}
+
+export async function updateOrderKitchen(orderId, { action, itemId } = {}) {
+  if (IS_STATIC_MODE) return staticUpdateOrderKitchen(orderId, { action, itemId })
+  const data = await request(`/api/orders/${encodeURIComponent(orderId)}/kitchen`, {
+    method: 'PATCH',
+    body: { action, itemId },
   })
   return data.order
 }
