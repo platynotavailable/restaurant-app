@@ -583,3 +583,55 @@ export async function staticUpdateOrderKitchen(orderId, { action, itemId } = {})
   saveDb(db)
   return order
 }
+
+export async function staticCancelOrder(sessionId, orderId) {
+  const db = loadDb()
+  const order = db.orders[orderId]
+  if (!order) {
+    throw createApiError('Order was not found.', 404, 'ORDER_NOT_FOUND')
+  }
+  if (sessionId && order.sessionId !== sessionId) {
+    throw createApiError('Order does not belong to this customer session.', 403, 'FORBIDDEN')
+  }
+  if (order.status === 'ready' || order.status === 'completed') {
+    throw createApiError(
+      'Order has already been prepared and cannot be cancelled.',
+      409,
+      'CANCELLATION_UNAVAILABLE',
+    )
+  }
+
+  const now = new Date().toISOString()
+  const previousSubtotal = order.subtotal
+  const previousDiscount = order.discountAmount || 0
+  const previousTax = order.taxAmount || 0
+  const previousTotal = order.totalAmount
+
+  order.status = 'cancelled'
+  order.cancelledAt = now
+  order.cancellationOutcome = 'full'
+  order.refundAmount = previousTotal
+  order.updatedAt = now
+  for (const item of order.items) {
+    item.itemStatus = 'cancelled'
+  }
+  db.orders[orderId] = order
+  saveDb(db)
+
+  return {
+    outcome: 'full',
+    order,
+    cancelledItems: order.items,
+    keptItems: [],
+    refundCalculation: {
+      status: 'calculated',
+      note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
+      originalTotal: previousTotal,
+      cancelledSubtotal: previousSubtotal,
+      discountAdjustment: previousDiscount,
+      taxRefunded: previousTax,
+      refundTotal: previousTotal,
+      updatedTotal: 0,
+    },
+  }
+}

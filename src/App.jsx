@@ -3,6 +3,7 @@ import { getGroupLimits, matchesMenuSearch } from '../server/validation'
 import {
   addCartItem,
   applyPromoCode,
+  cancelOrder,
   fetchCart,
   fetchMenu,
   fetchOrderById,
@@ -42,14 +43,6 @@ function buildImageMap(modules) {
 
 const imageMap = buildImageMap(foodModules)
 const ingredientImageMap = buildImageMap(ingredientModules)
-
-const ORDER_STATUS_LABELS = {
-  received: 'Order received',
-  preparing: 'Preparing',
-  ready: 'Ready',
-  completed: 'Completed',
-  cancelled: 'Cancelled',
-}
 
 const EMPTY_CART_TOTALS = {
   itemCount: 0,
@@ -241,6 +234,7 @@ function App() {
   const [submittingSession, setSubmittingSession] = useState(false)
   const [placingOrder, setPlacingOrder] = useState(false)
   const [kitchenBusy, setKitchenBusy] = useState(false)
+  const [cancelSheet, setCancelSheet] = useState(null)
   const [pendingItemIds, setPendingItemIds] = useState({})
   const [cartPulse, setCartPulse] = useState(false)
   const [feedbackToast, setFeedbackToast] = useState('')
@@ -816,6 +810,29 @@ function App() {
       }
     } catch (err) {
       setActionError(err.message || 'Could not update kitchen status.')
+    } finally {
+      setKitchenBusy(false)
+    }
+  }
+
+  async function handleConfirmCancelOrder() {
+    if (!activeOrder?.id || kitchenBusy) return
+    setActionError('')
+    setCancelSheet({ step: 'requesting' })
+    setKitchenBusy(true)
+    try {
+      const sid = await ensureSession()
+      const [result] = await Promise.all([
+        cancelOrder(sid, activeOrder.id),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ])
+      if (result.order) {
+        setActiveOrder(result.order)
+      }
+      setCancelSheet({ step: 'result', outcome: result.outcome, result })
+    } catch (err) {
+      setActionError(err.message || 'Could not process cancellation request.')
+      setCancelSheet(null)
     } finally {
       setKitchenBusy(false)
     }
@@ -1754,25 +1771,75 @@ function App() {
               </section>
 
               <div className="tracking-actions">
-                <button
-                  type="button"
-                  className="continue"
-                  onClick={() => handleKitchenAction('notify_server')}
-                  disabled={kitchenBusy || activeOrder.serverNotified}
-                >
-                  <span>
-                    {activeOrder.serverNotified
-                      ? `Staff Notified (${activeOrder.tableNumber || 'Order'})`
-                      : 'Contact Server'}
-                  </span>
-                  <span className="material-symbols-outlined">room_service</span>
-                </button>
+                {orderStatus === 'cancelled' && (
+                  <section className="refund-summary-card" aria-label="Cancellation refund calculation">
+                    <div className="refund-summary-head">
+                      <span>Full Refund Summary</span>
+                      <span className="refund-status-pill">Calculated · Pending Settlement</span>
+                    </div>
+                    <div className="refund-amount-hero">
+                      <small>Calculated Refund Amount</small>
+                      <strong>
+                        {formatInr(activeOrder.refundAmount || activeOrder.totalAmount)}
+                      </strong>
+                    </div>
+                    <div className="tracking-mini-totals">
+                      <div>
+                        <span>Menu Subtotal</span>
+                        <span>{formatInr(activeOrder.subtotal)}</span>
+                      </div>
+                      {Number(activeOrder.discountAmount || 0) > 0 && (
+                        <div>
+                          <span>Promo Reversed ({activeOrder.promoCode})</span>
+                          <span>−{formatInr(activeOrder.discountAmount)}</span>
+                        </div>
+                      )}
+                      <div>
+                        <span>GST (5%)</span>
+                        <span>{formatInr(activeOrder.taxAmount || 0)}</span>
+                      </div>
+                    </div>
+                    <p className="refund-disclaimer">
+                      Refund summary calculated from your order breakdown. No online payment gateway
+                      is integrated here—please confirm settlement with restaurant staff if paid at
+                      table.
+                    </p>
+                  </section>
+                )}
+
+                {orderStatus !== 'cancelled' && (
+                  <button
+                    type="button"
+                    className="continue"
+                    onClick={() => handleKitchenAction('notify_server')}
+                    disabled={kitchenBusy || activeOrder.serverNotified}
+                  >
+                    <span>
+                      {activeOrder.serverNotified
+                        ? `Staff Notified (${activeOrder.tableNumber || 'Order'})`
+                        : 'Contact Server'}
+                    </span>
+                    <span className="material-symbols-outlined">room_service</span>
+                  </button>
+                )}
+
+                {(orderStatus === 'received' || orderStatus === 'preparing') && (
+                  <button
+                    type="button"
+                    className="cancel-order-trigger"
+                    onClick={() => setCancelSheet({ step: 'confirm' })}
+                    disabled={kitchenBusy}
+                  >
+                    Cancel Order
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="tracking-secondary-btn"
                   onClick={() => setScreen('menu')}
                 >
-                  Browse Menu
+                  {orderStatus === 'cancelled' ? 'Browse Menu Again' : 'Browse Menu'}
                 </button>
               </div>
 
@@ -1816,6 +1883,131 @@ function App() {
             </div>
           )}
         </main>
+        {cancelSheet && activeOrder && (
+          <div
+            className="cancel-sheet-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Order cancellation"
+          >
+            <div className="cancel-sheet">
+              <div className="cancel-sheet-handle" />
+              {cancelSheet.step === 'confirm' && (
+                <>
+                  <div className="cancel-sheet-icon warn">
+                    <span className="material-symbols-outlined">help</span>
+                  </div>
+                  <h3>Cancel Order {activeOrder.orderNumber}?</h3>
+                  <p className="cancel-sheet-sub">
+                    Are you sure you want to cancel? We will check with the kitchen to confirm
+                    whether preparation has started.
+                  </p>
+                  <div className="cancel-sheet-items">
+                    {(activeOrder.items || []).map((item) => (
+                      <div className="cancel-sheet-item-row" key={item.id}>
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className={`item-status-pill ${item.itemStatus || 'queued'}`}>
+                          {ITEM_STATUS_LABELS[item.itemStatus || 'queued']}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="cancel-sheet-actions">
+                    <button
+                      type="button"
+                      className="cancel-confirm-btn"
+                      onClick={handleConfirmCancelOrder}
+                    >
+                      Yes, Request Cancellation
+                    </button>
+                    <button
+                      type="button"
+                      className="tracking-secondary-btn"
+                      onClick={() => setCancelSheet(null)}
+                    >
+                      Keep Order
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {cancelSheet.step === 'requesting' && (
+                <>
+                  <div className="cancel-sheet-icon requesting">
+                    <span className="material-symbols-outlined">hourglass_top</span>
+                  </div>
+                  <h3>Requesting cancellation...</h3>
+                  <p className="cancel-sheet-sub">
+                    Checking kitchen item status before confirming cancellation.
+                  </p>
+                  <div className="cancel-sheet-items">
+                    {(activeOrder.items || []).map((item) => (
+                      <div className="cancel-sheet-item-row" key={item.id}>
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className="awaiting-pill">Awaiting Kitchen</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {cancelSheet.step === 'result' && cancelSheet.outcome === 'full' && (
+                <>
+                  <div className="cancel-sheet-icon success">
+                    <span className="material-symbols-outlined">check_circle</span>
+                  </div>
+                  <h3>Order Cancelled</h3>
+                  <p className="cancel-sheet-sub">
+                    Your cancellation request was confirmed before kitchen preparation began.
+                  </p>
+                  <div className="cancel-sheet-items">
+                    {(cancelSheet.result?.cancelledItems || []).map((item) => (
+                      <div className="cancel-sheet-item-row cancelled" key={item.id}>
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className="item-status-pill ready">Cancelled</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="cancel-refund-box">
+                    <div className="cancel-refund-row">
+                      <span>Calculated Refund</span>
+                      <strong>
+                        {formatInr(cancelSheet.result?.refundCalculation?.refundTotal ?? 0)}
+                      </strong>
+                    </div>
+                    <small>{cancelSheet.result?.refundCalculation?.note}</small>
+                  </div>
+                  <div className="cancel-sheet-actions">
+                    <button
+                      type="button"
+                      className="continue"
+                      onClick={() => {
+                        setCancelSheet(null)
+                        setScreen('menu')
+                      }}
+                    >
+                      <span>Browse Menu Again</span>
+                      <span>→</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tracking-secondary-btn"
+                      onClick={() => setCancelSheet(null)}
+                    >
+                      View Cancellation Summary
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
         <CartToast message={feedbackToast} />
         <BottomNav
           active="status"

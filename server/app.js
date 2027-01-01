@@ -315,6 +315,23 @@ export function createApp(store, { databaseMode = 'memory-fallback', supabaseCon
     }),
   )
 
+  app.post(
+    '/api/orders/:orderId/cancel',
+    asyncHandler(async (req, res) => {
+      const orderId = requireUuid(req.params.orderId, 'orderId')
+      const requestedSessionId = req.get('x-session-id') || req.query.sessionId || req.body?.sessionId
+      if (requestedSessionId) {
+        const sessionId = requireUuid(requestedSessionId, 'sessionId')
+        const existing = await store.getOrderById(orderId)
+        if (existing.sessionId !== sessionId) {
+          throw new HttpError(403, 'FORBIDDEN', 'Order does not belong to this customer session.')
+        }
+      }
+      const result = await store.cancelOrder(orderId)
+      res.json(result)
+    }),
+  )
+
   // Unknown API routes return JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({

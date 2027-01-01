@@ -338,6 +338,34 @@ describe('Forage & Leaf Backend API', () => {
       headers: { 'x-session-id': otherSession.data.session.id },
     })
     assert.equal(forbidden.status, 403)
+
+    // Scenario A: Full cancellation of a newly placed (queued) order
+    await api('/api/cart/items', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { menuItemId: 3, quantity: 1 },
+    })
+    const queuedOrderRes = await api('/api/orders', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: { customerName: 'Maya', orderType: 'Dine-in' },
+    })
+    const queuedOrder = queuedOrderRes.data.order
+    assert.equal(queuedOrder.status, 'received')
+    assert.equal(queuedOrder.subtotal, 590)
+    assert.equal(queuedOrder.taxAmount, 29.5)
+    assert.equal(queuedOrder.totalAmount, 619.5)
+
+    const cancelFullRes = await api(`/api/orders/${queuedOrder.id}/cancel`, {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {},
+    })
+    assert.equal(cancelFullRes.status, 200)
+    assert.equal(cancelFullRes.data.outcome, 'full')
+    assert.equal(cancelFullRes.data.order.status, 'cancelled')
+    assert.equal(cancelFullRes.data.refundCalculation.refundTotal, 619.5)
+    assert.ok(cancelFullRes.data.cancelledItems.every((i) => i.itemStatus === 'cancelled'))
   })
 
   it('supports static fallback mode using localStorage for GitHub Pages hosting', async () => {

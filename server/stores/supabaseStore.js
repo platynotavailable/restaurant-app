@@ -793,4 +793,58 @@ export class SupabaseStore {
 
     throw new HttpError(400, 'INVALID_KITCHEN_ACTION', 'Unsupported kitchen action.')
   }
+
+  async cancelOrder(orderId) {
+    const existing = await this.getOrderById(orderId)
+    if (existing.status === 'ready' || existing.status === 'completed') {
+      throw new HttpError(
+        409,
+        'CANCELLATION_UNAVAILABLE',
+        'Order has already been prepared and cannot be cancelled.',
+      )
+    }
+
+    const now = new Date().toISOString()
+    const previousSubtotal = existing.subtotal
+    const previousDiscount = existing.discountAmount || 0
+    const previousTax = existing.taxAmount || 0
+    const previousTotal = existing.totalAmount
+
+    const { error: itemErr } = await this.client
+      .from('order_items')
+      .update({ item_status: 'cancelled' })
+      .eq('order_id', orderId)
+    if (itemErr) this._throwDbError(itemErr, 'Failed to cancel order items.')
+
+    const { data, error } = await this.client
+      .from('orders')
+      .update({
+        status: 'cancelled',
+        cancelled_at: now,
+        cancellation_outcome: 'full',
+        refund_amount: previousTotal,
+      })
+      .eq('id', orderId)
+      .select('*, order_items(*)')
+      .single()
+    if (error) this._throwDbError(error, 'Failed to cancel order.')
+
+    const updatedOrder = mapOrder(data)
+    return {
+      outcome: 'full',
+      order: updatedOrder,
+      cancelledItems: updatedOrder.items,
+      keptItems: [],
+      refundCalculation: {
+        status: 'calculated',
+        note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
+        originalTotal: previousTotal,
+        cancelledSubtotal: previousSubtotal,
+        discountAdjustment: previousDiscount,
+        taxRefunded: previousTax,
+        refundTotal: previousTotal,
+        updatedTotal: 0,
+      },
+    }
+  }
 }

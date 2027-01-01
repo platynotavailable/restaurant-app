@@ -556,4 +556,51 @@ export class MemoryStore {
     order.updatedAt = now
     return structuredClone(order)
   }
+
+  async cancelOrder(orderId) {
+    const order = this.orders.get(orderId)
+    if (!order) {
+      throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+    }
+    if (order.status === 'ready' || order.status === 'completed') {
+      throw new HttpError(
+        409,
+        'CANCELLATION_UNAVAILABLE',
+        'Order has already been prepared and cannot be cancelled.',
+      )
+    }
+
+    const now = new Date().toISOString()
+    const previousSubtotal = order.subtotal
+    const previousDiscount = order.discountAmount || 0
+    const previousTax = order.taxAmount || 0
+    const previousTotal = order.totalAmount
+
+    order.status = 'cancelled'
+    order.cancelledAt = now
+    order.cancellationOutcome = 'full'
+    order.refundAmount = previousTotal
+    order.updatedAt = now
+    for (const item of order.items) {
+      item.itemStatus = 'cancelled'
+    }
+
+    const cancelledItems = order.items.map((i) => structuredClone(i))
+    return {
+      outcome: 'full',
+      order: structuredClone(order),
+      cancelledItems,
+      keptItems: [],
+      refundCalculation: {
+        status: 'calculated',
+        note: 'Calculated refund amount based on order breakdown (settle directly with restaurant staff / original payment method).',
+        originalTotal: previousTotal,
+        cancelledSubtotal: previousSubtotal,
+        discountAdjustment: previousDiscount,
+        taxRefunded: previousTax,
+        refundTotal: previousTotal,
+        updatedTotal: 0,
+      },
+    }
+  }
 }

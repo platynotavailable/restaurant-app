@@ -1,6 +1,7 @@
 import {
   staticAddCartItem,
   staticApplyPromoCode,
+  staticCancelOrder,
   staticFetchCart,
   staticFetchMenu,
   staticFetchOrderById,
@@ -214,4 +215,13 @@ export async function updateOrderKitchen(orderId, { action, itemId } = {}) {
     body: { action, itemId },
   })
   return data.order
+}
+
+export async function cancelOrder(sessionId, orderId) {
+  if (IS_STATIC_MODE) return staticCancelOrder(sessionId, orderId)
+  return request(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    sessionId,
+    body: {},
+  })
 }
