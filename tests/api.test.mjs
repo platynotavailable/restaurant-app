@@ -407,6 +407,18 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(cancelPartialRes.data.order.taxAmount, 20.75)
     assert.equal(cancelPartialRes.data.order.totalAmount, 435.75)
     assert.equal(cancelPartialRes.data.refundCalculation.refundTotal, 619.5)
+
+    // Scenario C: Cancellation unavailable once all remaining items are already preparing
+    const cancelUnavailableRes = await api(`/api/orders/${multiOrder.id}/cancel`, {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: {},
+    })
+    assert.equal(cancelUnavailableRes.status, 200)
+    assert.equal(cancelUnavailableRes.data.outcome, 'unavailable')
+    assert.equal(cancelUnavailableRes.data.reason, 'already_preparing')
+    assert.equal(cancelUnavailableRes.data.order.status, 'preparing')
+    assert.equal(cancelUnavailableRes.data.keptItems.length, 1)
   })
 
   it('supports static fallback mode using localStorage for GitHub Pages hosting', async () => {

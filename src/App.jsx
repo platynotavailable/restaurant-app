@@ -575,6 +575,15 @@ function App() {
   )
 
   useEffect(() => {
+    if (!cancelSheet || cancelSheet.step === 'requesting') return undefined
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setCancelSheet(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cancelSheet])
+
+  useEffect(() => {
     if (!selectedDish) return undefined
     function handleKeyDown(e) {
       if (e.key === 'Escape') {
@@ -2070,6 +2079,57 @@ function App() {
                     >
                       <span>Continue with Remaining Order</span>
                       <span>→</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {cancelSheet.step === 'result' && cancelSheet.outcome === 'unavailable' && (
+                <>
+                  <div className="cancel-sheet-icon info">
+                    <span className="material-symbols-outlined">skillet</span>
+                  </div>
+                  <h3>Cancellation Unavailable</h3>
+                  <p className="cancel-sheet-sub">
+                    {cancelSheet.result?.message ||
+                      'This order is already being prepared in the kitchen and cannot be cancelled.'}
+                  </p>
+                  <div className="cancel-sheet-items">
+                    {(cancelSheet.result?.keptItems || activeOrder.items || []).map((item) => (
+                      <div className="cancel-sheet-item-row" key={`u-${item.id}`}>
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className="item-status-pill preparing">In Preparation</span>
+                      </div>
+                    ))}
+                  </div>
+                  {activeOrder.serverNotified && (
+                    <div className="server-notified-banner">
+                      <span className="material-symbols-outlined">support_agent</span>
+                      <span>
+                        Floor staff notified for {activeOrder.tableNumber || 'your order'}.
+                      </span>
+                    </div>
+                  )}
+                  <div className="cancel-sheet-actions">
+                    <button
+                      type="button"
+                      className="continue"
+                      onClick={() => setCancelSheet(null)}
+                    >
+                      <span>Back to Order Tracking</span>
+                      <span>→</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tracking-secondary-btn"
+                      onClick={() => handleKitchenAction('notify_server')}
+                      disabled={kitchenBusy || activeOrder.serverNotified}
+                    >
+                      {activeOrder.serverNotified
+                        ? `Assistance Requested (${activeOrder.tableNumber || 'Order'})`
+                        : 'Need Assistance? Speak to Server'}
                     </button>
                   </div>
                 </>

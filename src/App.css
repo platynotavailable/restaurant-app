@@ -407,6 +407,8 @@ body{background:var(--surface)}
 .cancel-sheet-actions{display:flex;flex-direction:column;gap:8px;margin-top:4px}
 .cancel-confirm-btn{border:0;background:#8b1e1e;color:white;border-radius:999px;padding:14px 20px;font-size:14px;font-weight:600;width:100%}
 .cancel-confirm-btn:hover{background:#731818}
+.server-notified-banner{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:14px;background:#e4f4e8;color:var(--green);font-size:13px;font-weight:600}
+.server-notified-banner .material-symbols-outlined{font-size:18px}
 .no-results{text-align:center;color:var(--muted);padding:40px;grid-column:1 / -1}
 .api-error{margin:12px 0;padding:10px 14px;border-radius:12px;background:#fbeaea;color:#8b1e1e;font-size:13px}
 

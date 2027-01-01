@@ -808,11 +808,16 @@ export class SupabaseStore {
     const now = new Date().toISOString()
     const evaluation = evaluatePartialOrFullCancellation(existing, now)
     if (!evaluation) {
-      throw new HttpError(
-        409,
-        'CANCELLATION_UNAVAILABLE',
-        'All remaining items on this order are already in preparation.',
-      )
+      const keptItems = existing.items.filter((i) => i.itemStatus !== 'cancelled')
+      return {
+        outcome: 'unavailable',
+        reason: 'already_preparing',
+        message: 'This order is already being prepared and cannot be cancelled.',
+        order: existing,
+        cancelledItems: [],
+        keptItems,
+        refundCalculation: null,
+      }
     }
 
     const { error: itemErr } = await this.client

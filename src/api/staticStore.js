@@ -605,11 +605,15 @@ export async function staticCancelOrder(sessionId, orderId) {
   const now = new Date().toISOString()
   const evaluation = evaluatePartialOrFullCancellation(order, now)
   if (!evaluation) {
-    throw createApiError(
-      'All remaining items on this order are already in preparation.',
-      409,
-      'CANCELLATION_UNAVAILABLE',
-    )
+    return {
+      outcome: 'unavailable',
+      reason: 'already_preparing',
+      message: 'This order is already being prepared and cannot be cancelled.',
+      order,
+      cancelledItems: [],
+      keptItems: order.items.filter((i) => i.itemStatus !== 'cancelled'),
+      refundCalculation: null,
+    }
   }
 
   const cancelledIdSet = new Set(evaluation.cancelledItemIds)

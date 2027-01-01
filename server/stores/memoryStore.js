@@ -574,11 +574,18 @@ export class MemoryStore {
     const now = new Date().toISOString()
     const evaluation = evaluatePartialOrFullCancellation(order, now)
     if (!evaluation) {
-      throw new HttpError(
-        409,
-        'CANCELLATION_UNAVAILABLE',
-        'All remaining items on this order are already in preparation.',
-      )
+      const keptItems = order.items
+        .filter((i) => i.itemStatus !== 'cancelled')
+        .map((i) => structuredClone(i))
+      return {
+        outcome: 'unavailable',
+        reason: 'already_preparing',
+        message: 'This order is already being prepared and cannot be cancelled.',
+        order: structuredClone(order),
+        cancelledItems: [],
+        keptItems,
+        refundCalculation: null,
+      }
     }
 
     const cancelledIdSet = new Set(evaluation.cancelledItemIds)
