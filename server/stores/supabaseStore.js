@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
-import { HttpError, resolveCartCustomization } from '../validation.js'
+import { HttpError, matchesMenuSearch, resolveCartCustomization } from '../validation.js'
 
 const MENU_ITEM_SELECT =
   'id, category_id, subcategory_id, name, description, detailed_description, serving_info, price, image_key, is_vegetarian, is_available, display_order, dietary_tags, allergens, spice_level, prep_time, calories, menu_badges, chef_note, featured_ingredients, customization_groups, menu_categories(name), menu_subcategories(name)'
@@ -137,7 +137,6 @@ export class SupabaseStore {
         this.client
           .from('menu_items')
           .select(MENU_ITEM_SELECT)
-          .eq('is_available', true)
           .order('display_order', { ascending: true })
           .order('id', { ascending: true }),
       ])
@@ -166,12 +165,7 @@ export class SupabaseStore {
       items = items.filter((item) => item.subcategory.toLowerCase() === subcategory.toLowerCase())
     }
     if (search && search.trim()) {
-      const q = search.trim().toLowerCase()
-      items = items.filter((item) =>
-        `${item.name} ${item.description} ${item.detailedDescription || ''} ${item.category} ${item.subcategory}`
-          .toLowerCase()
-          .includes(q),
-      )
+      items = items.filter((item) => matchesMenuSearch(item, search))
     }
 
     return { categories, subcategoriesByCategory, items }

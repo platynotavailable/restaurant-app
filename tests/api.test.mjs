@@ -80,6 +80,23 @@ describe('Forage & Leaf Backend API', () => {
     assert.equal(search.data.items.length, 3)
     assert.ok(search.data.items.some((item) => item.name === 'Truffle Fries'))
 
+    const dietarySearch = await api('/api/menu?search=%20vegan%20avocado%20')
+    assert.equal(dietarySearch.status, 200)
+    assert.ok(dietarySearch.data.items.some((item) => item.name === 'Avocado on Toast'))
+
+    // Unavailable items remain listed in menu metadata so the UI can mark them unavailable,
+    // while cart endpoints reject additions with 409 ITEM_UNAVAILABLE
+    const localStore = new MemoryStore()
+    localStore.menuItems[2].available = false
+    const menuWithUnavailable = await localStore.getMenu()
+    assert.equal(menuWithUnavailable.items.length, 18)
+    assert.equal(menuWithUnavailable.items.find((m) => m.id === 3).available, false)
+    const unavailSess = await localStore.createOrUpdateSession({ orderType: 'Dine-in' })
+    await assert.rejects(
+      () => localStore.addCartItem(unavailSess.id, 3, 1),
+      (err) => err.status === 409 && err.code === 'ITEM_UNAVAILABLE',
+    )
+
     const single = await api('/api/menu/4')
     assert.equal(single.status, 200)
     assert.equal(single.data.item.name, 'Turkish Eggs')

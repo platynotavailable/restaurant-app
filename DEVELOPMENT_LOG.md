@@ -15,7 +15,7 @@ The project supports three execution modes from the same codebase:
 
 ---
 
-## 2. Technology Stack
+## 2. Technology Stack, Tooling, Dependencies & Methodology
 
 | Layer | Technology / Package | Version / Notes |
 |---|---|---|
@@ -27,6 +27,58 @@ The project supports three execution modes from the same codebase:
 | **Linting** | Oxlint (`oxlint`) | `^1.94.0` (`.oxlintrc.json`, `react` & `oxc` plugins) |
 | **Testing** | Node Built-in Test Runner | `node --test tests/*.test.mjs` |
 | **CI/CD Hosting** | GitHub Actions → GitHub Pages | `.github/workflows/deploy-pages.yml` |
+
+### 2A. AI Assistant, IDE & Developer Tooling
+
+| Component | Name / Details | Role in Project |
+|---|---|---|
+| **AI Coding Assistant** | **Antigravity** (Google DeepMind) | Agentic AI assistant used for codebase auditing, feature design, frontend/backend implementation, bug diagnostics, browser E2E verification, and technical documentation |
+| **IDE & Execution Environment** | **Antigravity IDE** on Windows (`PowerShell`) | Workspace file editing, code search, multi-step orchestration, and local background server execution |
+| **JavaScript Runtime & Package Manager** | Node.js (local `agy-node.cmd`; CI `node-version: 22`) & `npm` (`package-lock.json`) | Executes ESM backend scripts (`server/index.js`), Vite bundler, Oxlint, and `node:test` test runner |
+| **Browser Verification Tool** | Built-in Headless / WebView **Browser Subagent** | Automated interactive verification across desktop (`1600×900`, `1440×900`), laptop (`1280×800`), tablet (`768×900`), and mobile (`390×844`) viewports, checking console & network integrity |
+| **Version Control & Remote Hosting** | Git for Windows & GitHub (`platynotavailable/restaurant-app`) | Source control (`main` branch), remote synchronization, and static site hosting |
+| **CI/CD Pipeline** | GitHub Actions (`.github/workflows/deploy-pages.yml`) | Runs `actions/checkout@v4`, `actions/setup-node@v4`, `npm ci`, `npm run lint`, `npm test`, `npm run build` (`VITE_STATIC_MODE=true`), `actions/configure-pages@v5`, `actions/upload-pages-artifact@v3`, and `actions/deploy-pages@v4` |
+
+### 2B. Complete Libraries & Dependencies Inventory
+
+**Production Dependencies (`package.json` → `dependencies`):**
+- `react` (`^19.3.1`) & `react-dom` (`^19.3.1`): Component rendering and state hooks (`useState`, `useEffect`, `useMemo`, `useCallback`, `useRef`) driving the single-page ordering workflow.
+- `express` (`^5.3.0`): REST API routing (`/api/menu`, `/api/sessions`, `/api/cart/*`, `/api/orders/*`), JSON parsing, centralized error handling, and production `dist/` static file serving.
+- `@supabase/supabase-js` (`^2.119.2`): PostgreSQL client used server-side with the service-role key for normalized tables and the atomic `place_order_from_cart` RPC.
+- `cors` (`^2.8.6`): Origin allowlist middleware for `/api/*` routes.
+- `dotenv` (`^18.0.10`): Loads environment configuration (`PORT`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `REQUIRE_SUPABASE`, `CORS_ORIGIN`) from `.env`.
+
+**Development & Build Dependencies (`package.json` → `devDependencies`):**
+- `vite` (`^8.4.0`) & `@vitejs/plugin-react` (`^6.3.0`): Fast HMR dev server, `/api` dev proxy (`localhost:5173` → `localhost:3001`), CSS minification, and static asset bundling (`import.meta.glob`).
+- `oxlint` (`^1.94.0`): Rust-based static linter configured in `.oxlintrc.json` with `react` and `oxc` plugins enforcing `react/rules-of-hooks` and `react/only-export-components`.
+- `@types/react` (`^19.3.0`) & `@types/react-dom` (`^19.3.0`): TypeScript declaration packages providing editor type-checking and IntelliSense.
+
+**Zero-Dependency Platform APIs & External Assets:**
+- **Node.js Built-ins:** `node:test` and `node:assert/strict` (API & fallback store test suite), `node:crypto` (`randomUUID`), `node:fs`, `node:path`, `node:url`.
+- **Browser APIs:** Native `fetch`, `localStorage` (`forage_leaf_session_id`, `forage_leaf_order_id`, `forage_leaf_static_db_v1`), `sessionStorage` (`forage_leaf_ui_state_v1`), CSS Custom Properties, CSS Grid/Flexbox, and `@keyframes` motion with `@media (prefers-reduced-motion: reduce)`.
+- **Typography & Icons:** Google Fonts (`Hanken Grotesk`, `Inter`, `Material Symbols Outlined` via `src/index.css`).
+- **Menu Photography:** Local verified JPEGs from Wikimedia Commons cataloged with attribution/licenses in `src/assets/IMAGE_SOURCES.md`.
+
+### 2C. End-to-End Engineering Methodology (Sequential Workflow)
+
+1. **Audit-First & Constraint Verification:** Inspect the repository structure, baseline archive, Git history, React components, CSS tokens, Express routes, and SQL schema before writing any code so existing features and visual branding remain intact.
+2. **Verified Source Data & Honest Omissions:** Source dishes, descriptions, INR prices, dietary attributes, allergens, and add-on groups strictly from published cafe records (*The Nutcracker*), keeping unverified metrics (`calories`, `prepTime`) as `null` rather than fabricating estimates.
+3. **Approval-Gated Planning & Local-First Execution:** Present research, data modeling, and implementation plans before modifying code; implement locally and push to GitHub only after explicit review approval.
+4. **Shared Single-Source Business Logic:** Centralize validation, min/max customization enforcement, authoritative price calculation, and multi-term search (`server/validation.js`) across Express (`MemoryStore` + `SupabaseStore`), static GitHub Pages fallback (`src/api/staticStore.js`), and the React frontend (`src/App.jsx`).
+5. **Progressive Responsive Scaling Without Visual Drift:** Preserve `< 700px` mobile design parity while extending CSS Grid columns (`1 → 2 → 3 → 4`), container widths (`--container-max`), aligned toolbars, sticky 2-column dish details, and subtle GPU-friendly micro-animations using existing colors and typography.
+6. **Multi-Layer Verification & Living Documentation:** After each task, validate via `node --test`, `oxlint` (`0` warnings / `0` errors), `vite build`, and live headless browser testing across desktop and mobile viewports (`0` console/network errors), then immediately log the verified changes in `DEVELOPMENT_LOG.md`.
+
+### 2D. Prompt Progression & Technical Specification History
+
+1. **Prompt 1 — Initial Codebase Audit & Two-Screen Scope:** Directed a thorough repository vs. baseline-ZIP audit against a two-screen UI reference (`Menu Search & Filter` + `Dish Detail`), enforcing strict preservation of existing palette, typography, welcome/ordering/cart/checkout/order-status views, and backend APIs prior to code edits.
+2. **Prompt 2 — Authentic Cafe Menu & Currency Alignment:** Specified standardizing on INR (`₹`), selecting and verifying a real cafe menu (*The Nutcracker*) with published descriptions/prices, sourcing real licensed photography locally, and holding code edits until menu research received explicit approval.
+3. **Prompt 3 — Approved Curated Implementation Plan:** Approved implementing 16–18 verified dishes from *The Nutcracker*, saving verified Wikimedia Commons images locally with license records, preserving unrelated screens and backend endpoints, and keeping changes local pending review.
+4. **Prompt 4 — GitHub Publishing & Static Pages Resolution:** Instructed pushing approved changes to `platynotavailable/restaurant-app` and resolving the blank GitHub Pages deployment by adding a `localStorage`-backed static fallback (`VITE_STATIC_MODE`), configurable subpath builds (`VITE_BASE_PATH`), and an automated GitHub Actions deployment workflow.
+5. **Prompt 5 — Repository Audit & Mandatory Living Documentation Protocol:** Requested a factual, commit-verified project audit and creation of `DEVELOPMENT_LOG.md`, establishing the rule to append a chronological dated entry with files affected, rationale, tests, and status after every subsequent task.
+6. **Prompt 6 — Enhanced Dish Depth, Min/Max Customization Engine & Server Pricing:** Directed enriching item detail pages with verified dietary tags, ingredient-derived allergens, spice levels, chef notes, collapsible customization groups with single/multi-select `minSelect`/`maxSelect` constraints, real-time total recalculation, strict server-side pricing validation, and in-cart line-item editing (`PUT /api/cart/line-items/:cartItemId`).
+7. **Prompt 7 — Desktop & Laptop Responsive Layout Scaling:** Requested replacing the narrow centered container on large screens with fluid `86–92%` viewport widths, 4-column desktop (`>= 1400px`) / 3-column laptop (`1024px–1399px`) / 2-column tablet (`700px–1023px`) / 1-column mobile dish grids, proportionally scaled cards, aligned filters/search headers, centered floating cart dock, and a sticky 2-column dish detail layout.
+8. **Prompt 8 — Menu Interactions, Subtle Motion, Discovery Persistence & Recommendations:** Directed enhancing UX responsiveness without altering visual design: subtle CSS card hover lift, image zoom, category transitions, skeleton menu loaders, quantity/cart badge pulses, smooth detail open/close animations, Menu scroll-position restoration, reload persistence, verified category-based recommendations (`You May Also Like`), and explicit unavailable-item display/enforcement.
+9. **Prompt 9 — Engineering Tooling, AI, Dependencies, Methods & Prompt Documentation:** Requested updating `DEVELOPMENT_LOG.md` (with prior outline review) to explicitly document the AI assistant used, IDE/runtime/CI tools, complete package dependencies, sequential engineering methodology, and professional technical summaries of all development prompts.
 
 ---
 
@@ -160,6 +212,79 @@ restaurant-app/
   - `oxlint`: **0 warnings, 0 errors** across 14 files.
   - `vite build`: Both standard (`/`) and static Pages (`/restaurant-app/`) builds succeeded.
   - Live browser check (`http://localhost:3198`): Verified dietary filtering, expandable nutrition/allergen drawer, 3/3 `Breakfast Sides` limit disabling remaining options, `Add to Order`, and `Cart → Edit → Update Item` with 0 console/network errors.
+- **Status:** Completed and pushed (`6027ea7`).
+
+---
+
+### Stage 5 — Desktop UI Scaling & Responsive Layout Improvement
+- **Date:** `2026-12-16`
+- **What Was Done:**
+  - **Responsive Container & Grid Architecture (`src/App.css`):**
+    - Removed the fixed `850px` `@media (min-width: 700px)` cap that caused `.menu-page`, `.detail-page`, `.cart-page`, `.bottom-nav`, and `.detail-bottom-bar` to render like a narrow centered column on large monitors.
+    - Introduced a fluid `--container-max` custom property scaling across breakpoints:
+      - Mobile (`< 700px`): full width with mobile bottom dock and `1`-column `.dish-list`.
+      - Tablet (`700px–1023px`): `92vw` container with `2`-column `.dish-list`.
+      - Laptop (`1024px–1399px`): `min(88vw, 1320px)` container with `3`-column `.dish-list` and `2`-column sticky Food Detail layout.
+      - Desktop (`>= 1400px`): `min(86vw, 1920px)` container with `4`-column `.dish-list` (`22px` gap) and `2`-column sticky Food Detail layout (`580px–600px` sticky hero/metadata column + spacious customization column).
+    - Upgraded `.dish-card` to equal-height rows (`align-items: stretch`) with taller proportional photography, clearer typography (`dish-name`, `dish-price`, `dish-desc`), and larger `ADD` / stepper controls while retaining Forage & Leaf colors, rounded corners, and elevation.
+    - Centered `.bottom-nav` and `.detail-bottom-bar` as rounded floating docks on desktop/tablet (`>= 700px`) scaled cleanly with the container so cards are never obscured.
+  - **Aligned Header, Toolbar & Detail Layout Wrappers (`src/App.jsx`):**
+    - Wrapped `.topbar` contents in `.topbar-inner` across Menu, Detail, Cart, and Status views so headers align strictly with `--container-max`.
+    - Added `.desktop-search-pill` (inline desktop search input + clear button) and `.topbar-brand` / `.topbar-subtitle` (`The Nutcracker · Forage & Leaf`) on wide viewports while keeping `.mobile-search-trigger` on `< 700px` mobile screens; shortened placeholder copy to `"Search dishes or ingredients..."` so tablet widths avoid text truncation.
+    - Wrapped category pills and dietary filters in `.menu-toolbar` for unified single-row alignment on laptop/desktop.
+    - Structured Individual Food Detail into `.detail-layout` (`.detail-left` + `.detail-right`) for side-by-side browsing on `>= 1024px`.
+- **Files Affected:** `src/App.jsx`, `src/App.css`, `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Eliminate excessive horizontal whitespace on 1080p/1440p desktop displays and laptops while delivering an authentic multi-column restaurant ordering layout and preserving the existing mobile experience and visual identity.
+- **Tests & Verification:**
+  - **Multi-Viewport Browser Verification (`http://localhost:3197`, run prior to shortening the search placeholder string in `src/App.jsx`):**
+    - `1600×900` (Desktop): `1376px` container (`86%` viewport), **4 cards/row** (`323px` card width, equal row heights), `1280×76` floating bottom cart dock, 2-column Food Detail (`599.4px` left + `732.6px` right), `0` horizontal overflow.
+    - `1280×800` (Laptop): `1126.4px` container (`88%` viewport), **3 cards/row** (`359.5px` card width, 6 full rows), `1080×76` floating bottom cart dock, `0` horizontal overflow.
+    - `768×900` (Tablet): `706.55px` container (`92%` viewport), **2 cards/row** (`343.28px` card width), `0` horizontal overflow (noted minor search placeholder clipping, subsequently shortened in `src/App.jsx`).
+    - `390×844` (Mobile): **1 card/row** (`350.4px`), preserved mobile search trigger and `390×84` bottom navigation, `0` horizontal overflow.
+  - **Final Post-Edit Checks (run after final `src/App.jsx` placeholder edit):**
+    - `agy-node.cmd --test tests\api.test.mjs`: **5/5 passing** (`0` failed, `0` skipped).
+    - `oxlint`: **0 warnings, 0 errors** across 14 files.
+    - `vite build`: Succeeded cleanly (`76 modules transformed` in `447ms`; `index-B4ZGsnHX.css`, `index-l_R3PIfL.js`).
+- **Status:** Completed locally (later updated alongside Stage 6).
+
+---
+
+### Stage 6 — Menu Animations, Interactions, Discovery Persistence & Related Recommendations
+- **Date:** `2026-12-24`
+- **What Was Done:**
+  - **Subtle Animations & Loading Placeholders (`src/App.css`, `src/App.jsx`):**
+    - Preserved the existing Forage & Leaf colors, typography, card sizes, and spacing while adding lightweight CSS cubic-bezier card hover elevation, subtle image zoom (`scale(1.04)`), smooth category/filter switch transitions (`.dish-list-animated`), tactile stepper/quantity micro-pop (`.qty-pop`), animated cart count badge & dock pulse (`.cart-count-badge`, `.cart-pulse`), and smooth detail open/close transitions (`.detail-page.closing`, `.detail-bottom-bar.closing` + `Escape` key closing).
+    - Replaced `"Loading menu..."` plain text with 6 skeleton `.dish-card.skeleton-card` shimmer placeholders matching exact menu card proportions, and added a non-intrusive floating `.cart-toast` pill above the bottom dock for Add/Update confirmation, plus `@media (prefers-reduced-motion: reduce)` fallbacks.
+  - **Menu Discovery, Scroll Preservation & Refresh Persistence (`src/App.jsx`, `server/validation.js`):**
+    - Added shared `matchesMenuSearch()` helper supporting multi-term, trimmed queries across names, descriptions, categories, subcategories, ingredients, dietary tags, allergens, spice level, and chef notes.
+    - Preserved `menuScrollYRef` when opening Dish Detail from Menu and restored exact scroll position on Back navigation.
+    - Persisted active navigation state (`menu` / `cart` / `status`), category/sub-category/dietary/search filters, and in-progress detail drafts in `sessionStorage` so browser reloads restore the active view and server/static cart cleanly instead of resetting through the welcome splash.
+    - Added `You May Also Like` related food recommendations in `.detail-right` derived strictly from verified menu categories, subcategories, dietary compatibility, and badges.
+  - **Unavailable Item & Quantity Safety (`server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `src/api/staticStore.js`, `src/App.jsx`, `tests/api.test.mjs`):**
+    - Returned unavailable menu items in `getMenu()` with `available: false` so the frontend renders them clearly as `Unavailable` with disabled actions, while backend stores and `staticStore.js` reject cart/order mutations with `409 ITEM_UNAVAILABLE`.
+    - Guarded frontend `add`, `remove`, and `updateLineItem` calls against rapid concurrent clicks (`pendingItemIds`) and enforced `1..99` quantity stepper bounds plus smooth scroll-to-missing required customization groups.
+- **Files Affected:** `server/validation.js`, `server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `src/api/staticStore.js`, `src/App.jsx`, `src/App.css`, `tests/api.test.mjs`, `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Elevate responsiveness, interaction feedback, state persistence, and discovery depth without altering the client-approved visual design.
+- **Tests & Verification:**
+  - `agy-node.cmd --test tests\api.test.mjs`: **5/5 passing** (`0` failed, `0` skipped), including multi-term dietary+ingredient search and `409 ITEM_UNAVAILABLE` verification on unavailable dishes.
+  - `oxlint`: **0 warnings, 0 errors** across 14 files.
+  - `vite build`: Succeeded cleanly (`76 modules transformed` in `426ms`; `index-DWeG-SII.css`, `index-CJKXkybQ.js`).
+  - Live browser E2E verification (`http://localhost:3195` on desktop `1440×900` and mobile `390×844`): Verified Welcome → Order → all 4 category pills + 3 Mains subcategories → `Vegan` + `"avocado "` combined search → Menu scroll restoration (`scrollY = 1542.4` preserved on Back) → *Avocado on Toast* customization & quantity stepper (`₹915` → `₹1830` ×2) → `Added Avocado on Toast to order` toast & live cart badge → `"You May Also Like"` detail navigation → `Your Cart` reload persistence (`page.reload()` stayed on Cart with `₹1830`) → Mobile 1-column layout, mobile search, and `0` horizontal overflow with `0` console errors and `0` failed requests across 50 network calls.
+- **Status:** Completed locally (not pushed to GitHub; awaiting review/approval).
+
+---
+
+### Stage 7 — AI Tooling, Dependencies, Methodology & Prompt History Documentation
+- **Date:** `2027-01-01`
+- **What Was Done:**
+  - Expanded Section 2 (`Technology Stack, Tooling, Dependencies & Methodology`) with dedicated subsections covering:
+    - **2A:** AI assistant (**Antigravity** by Google DeepMind), **Antigravity IDE**, Windows PowerShell terminal, Node.js/npm runtime, headless Browser Subagent verification, Git/GitHub, and GitHub Actions → GitHub Pages CI/CD steps.
+    - **2B:** Full package inventory from `package.json` (`dependencies`, `devDependencies`) plus Node/browser built-in APIs, Google Fonts, and Wikimedia Commons attribution records.
+    - **2C:** Sequential 6-step engineering methodology practiced across the project.
+    - **2D:** Technical, chronological summary of all user/engineering prompts from initial audit through documentation expansion (without verbatim copy-pasting).
+- **Files Affected:** `DEVELOPMENT_LOG.md`.
+- **Why Necessary:** Provide transparent, management-ready engineering documentation detailing AI usage, development tools, dependencies, workflow methods, and prompt evolution alongside implementation records.
+- **Tests & Verification:** Documentation-only update; no application code modified (previous code verified via `5/5` tests passing, `0` oxlint warnings/errors, and Vite build).
 - **Status:** Completed locally (not pushed to GitHub; awaiting review/approval).
 
 ---
@@ -252,6 +377,8 @@ restaurant-app/
 - Upgraded Menu browsing (`Screen 1`) with an inline pill search header + `Cancel` button, `FILTERED` counter bar, and full-card tap targets into dish details.
 - Upgraded Dish Detail (`Screen 2`) with a floating translucent `<` back button over a full-bleed hero image, overlapping rounded info sheet, scrollable real-photo `Featured Ingredients` tiles, clear `REQUIRED` radio option cards vs. `Optional` checkbox add-on cards with `+₹` prices, a rounded `Special Instructions` input, and a pinned bottom action bar displaying live unit-plus-modifier totals.
 - Enhanced Cart rows minimally to list selected options and special instructions beneath item names without altering the existing cart layout.
+- Scaled the desktop and laptop experience via `--container-max` breakpoints (`min(86vw, 1920px)` on `>= 1400px` desktop, `min(88vw, 1320px)` on `1024px–1399px` laptop, `92vw` on `700px–1023px` tablet), upgrading `.dish-list` to 4 / 3 / 2 / 1 equal-height columns, aligning `.topbar-inner` + inline `.desktop-search-pill` + `.menu-toolbar`, centering the floating `.bottom-nav` / `.detail-bottom-bar` dock, and adding a sticky 2-column `.detail-layout` on wide viewports while keeping mobile intact.
+- Added design-preserving motion & UX polish (`2026-12-24`): smooth card hover lift & image zoom, category filter fade transitions, 6-card skeleton menu loader, quantity pop & cart badge pulse animations, floating add/update toast, smooth detail open/close animations, Menu scroll-position restoration, reload persistence via `sessionStorage`, `You May Also Like` recommendations, and clear `Unavailable` state handling.
 
 ---
 
@@ -260,24 +387,24 @@ restaurant-app/
 ### Notable Fixes Resolved During Development
 - **GitHub Pages Blank Page Resolution (`1850c36` + Settings):** Fixed unbuilt root `index.html` (`/src/main.jsx`) and subpath asset resolution (`/restaurant-app/`) by introducing `VITE_BASE_PATH`, `%BASE_URL%favicon.svg`, `VITE_STATIC_MODE` client store, and switching GitHub Pages source to GitHub Actions.
 - **Line-Item Collision Prevention:** Replaced `UNIQUE (session_id, menu_item_id)` with `(session_id, menu_item_id, config_key)` and added `/api/cart/line-items/:cartItemId` (`PATCH`, `PUT`, `DELETE`) so multiple customizations of the same dish coexist in the cart and can be edited without breaking legacy `/api/cart/items/:menuItemId` callers.
-- **Screen-Transition Scroll Reset (`src/App.jsx`):** Added `window.scrollTo(0, 0)` on `screen` / `selectedDish?.id` changes so navigating from the Order card to Menu never leaves dietary filter pills occluded beneath the sticky topbar.
+- **Screen-Transition Scroll & Reload Handling (`src/App.jsx`):** Initially reset `window.scrollTo(0, 0)` on every transition (`9489b88`), then upgraded (`2026-12-24`) to preserve and restore Menu scroll offset (`menuScrollYRef`) when returning from Dish Detail while resetting to `(0, 0)` on all other screen changes, plus saving active view/filters/draft detail in `sessionStorage` to survive page refreshes without restarting at the Welcome splash.
 
-### Verification Results Recorded (`2026-12-13` & `2026-12-16`)
+### Verification Results Recorded (`2026-12-13`, `2026-12-16` & `2026-12-24`)
 - **Automated Tests (`tests/api.test.mjs`):** **5/5 passing** (`0` failed, `0` skipped):
   1. `exports SupabaseStore class cleanly`
   2. `returns health check metadata`
-  3. `retrieves menu categories, subcategories, detail metadata, and filtered items`
+  3. `retrieves menu categories, subcategories, detail metadata, and filtered items` (includes multi-term dietary/ingredient search & `409 ITEM_UNAVAILABLE` check on unavailable items)
   4. `validates and persists customer sessions, cart customizations, and order placement` (includes `MISSING_REQUIRED_OPTION`, `MAX_SELECTION_EXCEEDED`, `PUT /api/cart/line-items/:cartItemId`, and order snapshots)
   5. `supports static fallback mode using localStorage for GitHub Pages hosting` (includes `staticUpdateCartLineItem`)
 - **Linter (`oxlint`):** **0 warnings, 0 errors** across 14 files.
 - **Production Builds (`vite build`):** Both static Pages (`/restaurant-app/`, 76 modules) and standard (`/`, 76 modules) built cleanly.
-- **Live Browser Checks:** Verified locally (`http://localhost:3199` on `2026-12-13`, `http://localhost:3198` on `2026-12-16`) across Welcome → Order → Dietary Filters (`Vegan` / `All Diets`) → Menu Search (`"Truffle"`) → *Avocado on Toast* expandable sections & 3/3 `Breakfast Sides` limit → Cart → Edit → `Update Item` (`₹2000`) with 0 console or network errors; verified GitHub Pages deployment (`https://platynotavailable.github.io/restaurant-app/`).
+- **Live Browser Checks:** Verified locally across `http://localhost:3199` (`2026-12-13`), `http://localhost:3198` (`2026-12-16`), `http://localhost:3197` (multi-viewport desktop/laptop/tablet/mobile layout check), and `http://localhost:3195` (`2026-12-24`: all categories, combined filter+search, Menu scroll restoration, Detail customisations + recommendations + toast/cart animations, Cart reload persistence, and mobile overflow check with 0 console errors across 50 requests); verified GitHub Pages deployment (`https://platynotavailable.github.io/restaurant-app/`).
 
 ---
 
 ## 11. Current Project Status
 
-- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` branch remote at `9489b88`; Stage 4 enhancements completed locally and awaiting push approval).
+- **Repository:** `https://github.com/platynotavailable/restaurant-app` (`main` branch remote at `6027ea7`; Stages 5, 6, and 7 completed locally and awaiting push approval).
 - **Static Live Preview:** Active at `https://platynotavailable.github.io/restaurant-app/` via GitHub Actions (`Deploy to GitHub Pages`).
 - **Backend / Database Readiness:** Code and SQL migrations/seeds are complete and tested against `MemoryStore` and `staticStore`; `.env` is intentionally unconfigured locally (`memory-fallback` mode).
 

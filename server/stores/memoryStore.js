@@ -4,7 +4,7 @@ import {
   DEFAULT_MENU_ITEMS,
   DEFAULT_SUBCATEGORIES,
 } from '../data/defaultMenu.js'
-import { HttpError, resolveCartCustomization } from '../validation.js'
+import { HttpError, matchesMenuSearch, resolveCartCustomization } from '../validation.js'
 
 function sumOptionsDelta(selectedOptions) {
   return Number(
@@ -30,7 +30,6 @@ export class MemoryStore {
 
   async getMenu({ category, subcategory, search } = {}) {
     let items = this.menuItems
-      .filter((item) => item.available)
       .slice()
       .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id)
 
@@ -41,12 +40,7 @@ export class MemoryStore {
       items = items.filter((item) => item.subcategory.toLowerCase() === subcategory.toLowerCase())
     }
     if (search && search.trim()) {
-      const q = search.trim().toLowerCase()
-      items = items.filter((item) =>
-        `${item.name} ${item.description} ${item.detailedDescription || ''} ${item.category} ${item.subcategory}`
-          .toLowerCase()
-          .includes(q),
-      )
+      items = items.filter((item) => matchesMenuSearch(item, search))
     }
 
     const activeCategories = this.categories

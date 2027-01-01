@@ -103,6 +103,40 @@ export function normalizeSpecialInstructions(value) {
   return trimmed
 }
 
+/**
+ * Matches a menu item against a search string across verified dish metadata,
+ * ingredients, dietary tags, and allergens (multi-term queries match all terms).
+ */
+export function matchesMenuSearch(item, searchQuery) {
+  const trimmed = typeof searchQuery === 'string' ? searchQuery.trim().toLowerCase() : ''
+  if (!trimmed) return true
+
+  const ingredients = Array.isArray(item?.featuredIngredients)
+    ? item.featuredIngredients.map((i) => i.name).join(' ')
+    : ''
+  const dietaryTags = Array.isArray(item?.dietaryTags) ? item.dietaryTags.join(' ') : ''
+  const allergens = Array.isArray(item?.allergens) ? item.allergens.join(' ') : ''
+
+  const haystack = [
+    item?.name,
+    item?.description,
+    item?.detailedDescription,
+    item?.category,
+    item?.subcategory,
+    item?.spiceLevel,
+    item?.chefNote,
+    ingredients,
+    dietaryTags,
+    allergens,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+  const terms = trimmed.split(/\s+/).filter(Boolean)
+  return terms.every((term) => haystack.includes(term))
+}
+
 export function getGroupLimits(group) {
   const optionsCount = Array.isArray(group?.options) ? group.options.length : 0
   const isSingle = group?.type === 'single'

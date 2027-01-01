@@ -191,6 +191,9 @@ export async function staticAddCartItem(
   if (!dish) {
     throw createApiError(`Menu item ${menuItemId} was not found.`, 404, 'MENU_ITEM_NOT_FOUND')
   }
+  if (!dish.available) {
+    throw createApiError(`${dish.name} is currently unavailable.`, 409, 'ITEM_UNAVAILABLE')
+  }
   const qty = validateQuantity(quantity)
   const resolved = resolveCartCustomization(dish, selectedOptions, specialInstructions, {
     applyDefaultsForRequired: selectedOptions === undefined,
@@ -239,24 +242,29 @@ export async function staticUpdateCartItemQuantity(
 
   if (qty === 0) {
     if (idx !== -1) rows.splice(idx, 1)
-  } else if (idx !== -1) {
-    rows[idx].quantity = qty
   } else {
     const dish = DEFAULT_MENU_ITEMS.find((m) => m.id === Number(menuItemId))
     if (!dish) {
       throw createApiError(`Menu item ${menuItemId} was not found.`, 404, 'MENU_ITEM_NOT_FOUND')
     }
-    const resolved = resolveCartCustomization(dish, undefined, '', {
-      applyDefaultsForRequired: true,
-    })
-    rows.push({
-      id: db.nextCartItemId++,
-      menuItemId: dish.id,
-      configKey: resolved.configKey,
-      selectedOptions: resolved.selectedOptions,
-      specialInstructions: resolved.specialInstructions,
-      quantity: qty,
-    })
+    if (!dish.available) {
+      throw createApiError(`${dish.name} is currently unavailable.`, 409, 'ITEM_UNAVAILABLE')
+    }
+    if (idx !== -1) {
+      rows[idx].quantity = qty
+    } else {
+      const resolved = resolveCartCustomization(dish, undefined, '', {
+        applyDefaultsForRequired: true,
+      })
+      rows.push({
+        id: db.nextCartItemId++,
+        menuItemId: dish.id,
+        configKey: resolved.configKey,
+        selectedOptions: resolved.selectedOptions,
+        specialInstructions: resolved.specialInstructions,
+        quantity: qty,
+      })
+    }
   }
 
   db.carts[sessionId] = rows
@@ -278,6 +286,10 @@ export async function staticUpdateCartLineItemQuantity(sessionId, cartItemId, qu
   if (qty === 0) {
     rows.splice(idx, 1)
   } else {
+    const dish = DEFAULT_MENU_ITEMS.find((m) => m.id === rows[idx].menuItemId)
+    if (dish && !dish.available) {
+      throw createApiError(`${dish.name} is currently unavailable.`, 409, 'ITEM_UNAVAILABLE')
+    }
     rows[idx].quantity = qty
   }
   db.carts[sessionId] = rows
@@ -315,6 +327,9 @@ export async function staticUpdateCartLineItem(
       404,
       'MENU_ITEM_NOT_FOUND',
     )
+  }
+  if (!dish.available) {
+    throw createApiError(`${dish.name} is currently unavailable.`, 409, 'ITEM_UNAVAILABLE')
   }
 
   const resolved = resolveCartCustomization(
@@ -361,6 +376,10 @@ export async function staticPlaceOrder(sessionId, { customerName, orderType }) {
   const cartSummary = buildCartSummary(db, sessionId)
   if (cartSummary.items.length === 0) {
     throw createApiError('Cannot place an order with an empty cart.', 400, 'EMPTY_CART')
+  }
+  const unavailable = cartSummary.items.find((item) => !item.available)
+  if (unavailable) {
+    throw createApiError(`${unavailable.name} is currently unavailable.`, 409, 'ITEM_UNAVAILABLE')
   }
 
   const effectiveName =
