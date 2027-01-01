@@ -274,37 +274,6 @@ restaurant-app/
 
 ---
 
-### Stage 8 — Order Summary Pricing, Live Tracking, Cancellation Flows & Ready for Table
-- **Date:** `2027-01-01`
-- **Branch:** `feature/order-tracking-cancellation` (with `main` preserved untouched at `6027ea7` and pre-branch backup at `E:\Projects\RestaurantApp\restaurant-app-backup-pre-order-tracking`)
-- **What Was Done:**
-  - **1. Order Summary Pricing Breakdown (`67fa301`):**
-    - Added centralized promo validation & 5% GST tax calculations (`TAX_RATE = 0.05`, `PROMO_CODES`: `HARVEST15` 15% off, `FORAGE10` 10% off) in `server/validation.js` (`normalizePromoCode`, `calculateOrderPricing`).
-    - Added `POST /api/cart/promo` and `DELETE /api/cart/promo` endpoints across `MemoryStore`, `SupabaseStore`, `server/app.js`, `src/api/client.js`, and `src/api/staticStore.js`, plus additive columns on `customer_sessions` / `orders` and updated `place_order_from_cart` RPC in `supabase/schema.sql`.
-    - Upgraded `Your Order` (`cart`) screen in `src/App.jsx` & `src/App.css` with editable Order Name, Promo code apply/remove cards, `Subtotal`, `Promo Discount`, `GST (5%)`, `Total`, and savings badge.
-  - **2. Live Order Tracking (`776f56a`):**
-    - Extended order & order-item models with `itemStatus` (`queued`, `preparing`, `ready`, `cancelled`), `tableNumber`, `estimatedPrepMinutes`, `kitchenDelay`, `serverNotified`, and stage timestamps (`receivedAt`, `preparingAt`, `readyAt`, `cancelledAt`) plus `PATCH /api/orders/:orderId/kitchen` across all stores.
-    - Upgraded `Tracking` (`status`) view in `src/App.jsx` with chef preparation visual, dynamic ETA, 3-step vertical progress tracker (`Order Received` → `Preparing` → `Ready for Table`), optional Extended Prep notice, itemized kitchen status badges, `Contact Server`, and collapsible `Kitchen Status Controls (Live Demo)`.
-  - **3. Order Cancellation — Full Cancellation (`7f5435b`):**
-    - Added `POST /api/orders/:orderId/cancel` and interactive confirmation modal → `"Requesting cancellation..."` state → `Order Cancelled` summary & calculated refund breakdown (explicitly labeled as calculated refund summary pending staff settlement, with no payment gateway execution claims).
-  - **4. Partial Cancellation (`dc3c3f7`):**
-    - Added shared `evaluatePartialOrFullCancellation()` helper in `server/validation.js` to cancel remaining `queued` items while keeping `preparing` items, recalculating remaining `subtotal`, `discountAmount`, `taxAmount`, `totalAmount`, and accumulated `refundAmount` across `MemoryStore`, `SupabaseStore`, and `staticStore.js`.
-    - Added `Partial Cancellation Update` modal showing cancelled vs. preparing items, original total, calculated refund, and updated remaining total.
-  - **5. Cancellation Unavailable (`5079c61`):**
-    - Handled Scenario C cleanly when all active items are already in preparation (`outcome: 'unavailable'`), displaying `Cancellation Unavailable`, in-preparation item badges, optional server-assistance action, and `Back to Order Tracking`.
-  - **6. Ready for Table Functionality (`e2c6403`):**
-    - Added prominent `READY FOR TABLE` confirmation banner displaying Order number, table/counter assignment, `Confirm Received at Table` completion button, toast alert on 5s poll transition, and cancellation lock (`409 CANCELLATION_UNAVAILABLE` on backend + hidden `Cancel Order` button on frontend).
-- **Files Affected:** `server/validation.js`, `server/app.js`, `server/stores/memoryStore.js`, `server/stores/supabaseStore.js`, `supabase/schema.sql`, `src/api/client.js`, `src/api/staticStore.js`, `src/App.jsx`, `src/App.css`, `tests/api.test.mjs`, `DEVELOPMENT_LOG.md`.
-- **Why Necessary:** Deliver a complete, synchronized restaurant ordering lifecycle covering promo/GST checkout math, live kitchen tracking, realistic item-level cancellation outcomes, and Ready for Table notifications while preserving Forage & Leaf styling.
-- **Tests & Verification:**
-  - `agy-node.cmd --test tests\api.test.mjs`: **5/5 passing** (`0` failed, `0` skipped), covering promo codes, 5% GST, kitchen progression, Scenario A full cancel, Scenario B partial cancel recalculation, Scenario C unavailable cancel, `Ready for Table` `409` cancellation lock, and `staticStore` parity.
-  - `oxlint`: **0 warnings, 0 errors** across 14 files.
-  - `vite build`: Succeeded cleanly (`76 modules transformed` in `702ms`).
-  - Live E2E Browser Verification (`http://localhost:3194` on desktop `1440×900` & mobile `390×844`): Verified Subtotal/Promo/GST breakdown (`HARVEST15` `₹896.96`), `Place Order` → Tracking, Full Cancellation + reload persistence (`Order FL-1001`), Partial Cancellation (`Order FL-1002` recalculated from `₹1055.25` to `₹435.75`, refund `₹619.50`), Cancellation Unavailable → `Back to Order Tracking`, `Ready for Table` confirmation & disabled cancellation, and mobile `390×844` layout with `0` horizontal overflow, `0` console errors, and `0` failed requests across 50 network calls.
-- **Status:** Completed locally on branch `feature/order-tracking-cancellation` (not pushed to GitHub; `main` untouched at `6027ea7`).
-
----
-
 ### Stage 7 — AI Tooling, Dependencies, Methodology & Prompt History Documentation
 - **Date:** `2027-01-01`
 - **What Was Done:**
